@@ -1,0 +1,102 @@
+# The whole stack. `make up` runs this.
+#
+# Three infrastructure containers (kafka, kafka-init, kafka-ui) and one application
+# image reused by every service that runs our code. Later steps add `mongo` and the
+# `spark-job` / `api` services — all from the same `skylake-app` image.
+
+name: skylake
+
+services:
+  # --- infrastructure -------------------------------------------------------------
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: skylake-kafka
+    ports:
+      # 9092 is for containers on this network; 29092 is how your laptop (and PyCharm)
+      # reaches the broker. A broker advertises a host:port that the *client* must be
+      # able to resolve, which is why there are two listeners rather than one.
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      # KRaft: the broker is its own controller. No ZooKeeper anywhere in this project.
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Single broker, so nothing can be replicated more than once.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: skylake-local-cluster-0
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # Creates topics once and exits. Doing this in its own container, rather than relying
+  # on auto-creation, means partition counts and retention are explicit and in git.
+  kafka-init:
+    image: apache/kafka:3.9.1
+    container_name: skylake-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    # 6 partitions on raw: more than we need today, so Step 2 can demonstrate parallel
+    # consumption without re-partitioning. Retention is 7 days on raw but 30 on the DLQ —
+    # rejects are exactly what you still want to have when you get round to investigating.
+    # A *list* with one item, not a bare string: compose shell-splits a string command
+    # into separate arguments, which would leave `bash -c` with only the script name.
+    command:
+      - |
+        set -e
+        topics=/opt/kafka/bin/kafka-topics.sh
+        $$topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic weather.obs.raw --partitions 6 --replication-factor 1 \
+          --config retention.ms=604800000
+        $$topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic weather.obs.dlq --partitions 3 --replication-factor 1 \
+          --config retention.ms=2592000000
+        echo '--- topics ---'
+        $$topics --bootstrap-server kafka:9092 --list
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    container_name: skylake-kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: skylake
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      DYNAMIC_CONFIG_ENABLED: "true"
+
+  # --- application ----------------------------------------------------------------
+  # One image, many commands. `docker compose run --rm producer ...` overrides the
+  # command for one-off runs.
+  producer:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: skylake-app:latest
+    container_name: skylake-producer
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: ["produce", "--rate", "20", "--chaos"]
+    restart: on-failure
+
+volumes:
+  kafka-data:

@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Project data: Delta tables and Spark checkpoints live here from Step 2 onward.
+# Never commit them — they are reproducible, large, and the whole point is that the
+# pipeline can rebuild them.
+/data/
+
+# PyCharm: keep the project shared, keep the machine-specific parts out.
+.idea/*
+!.idea/runConfigurations/
+.idea/workspace.xml
+.idea/shelf/
+
+# OS
+.DS_Store

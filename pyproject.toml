@@ -1,0 +1,33 @@
+[project]
+name = "skylake"
+version = "0.1.0"
+description = "Weather telemetry streaming lakehouse: Kafka -> Spark -> MongoDB"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "confluent-kafka>=2.6,<3",
+    "requests>=2.32,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<9",
+    "ruff>=0.8,<1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/skylake"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
