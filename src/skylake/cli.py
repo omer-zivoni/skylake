@@ -1,0 +1,62 @@
+"""Single entry point for every service in the stack.
+
+The whole project ships as *one* Docker image. Each compose service runs that image with
+a different subcommand, which means one Dockerfile, one dependency set and one rebuild.
+Later steps add ``stream``, ``batch`` and ``serve`` here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from skylake.ingest.chaos import ChaosConfig
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="skylake")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    produce = sub.add_parser("produce", help="produce simulated observations to Kafka")
+    produce.add_argument("--rate", type=float, default=20.0, help="records per second")
+    produce.add_argument(
+        "--duration", type=float, default=None, help="seconds to run (default: forever)"
+    )
+    produce.add_argument("--seed", type=int, default=42)
+    produce.add_argument(
+        "--chaos",
+        action="store_true",
+        help="inject malformed, duplicate, late and out-of-range records",
+    )
+
+    poll = sub.add_parser("poll", help="produce real observations from the Open-Meteo API")
+    poll.add_argument("--interval", type=float, default=900.0, help="seconds between polls")
+    poll.add_argument("--iterations", type=int, default=None)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+
+    # Imported lazily so that `--help` works without a Kafka client installed.
+    from skylake.ingest import producer
+
+    if args.command == "produce":
+        producer.run(
+            rate_per_sec=args.rate,
+            duration_sec=args.duration,
+            chaos=ChaosConfig() if args.chaos else ChaosConfig.disabled(),
+            seed=args.seed,
+        )
+        return 0
+
+    if args.command == "poll":
+        producer.run_poll(interval_sec=args.interval, iterations=args.iterations)
+        return 0
+
+    raise AssertionError(f"unhandled command: {args.command}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
