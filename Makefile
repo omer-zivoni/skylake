@@ -12,7 +12,10 @@ help:  ## Show this help
 
 venv:  ## Create the local dev environment (for PyCharm and pytest)
 	uv venv $(VENV) --python 3.10
-	uv pip install --python $(PY) -e ".[dev]"
+	uv pip install --python $(PY) -e ".[dev,spark]"
+
+deps:  ## Reinstall dependencies into the existing venv (no recreate)
+	uv pip install --python $(PY) -e ".[dev,spark]"
 
 up:  ## Start the stack (kafka, kafka-ui, producer)
 	docker compose up -d --build
