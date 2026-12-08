@@ -73,6 +73,27 @@ def test_fleet_round_robins_every_station_once_per_cycle():
     assert sorted(seen) == sorted(s.station_id for s in STATIONS)
 
 
+def test_observed_at_keeps_millisecond_precision():
+    """Guards the Step 5 de-duplication key.
+
+    Found the hard way: at second precision, a station producing faster than once per
+    second emits records with identical ``(station_id, observed_at)``. They are not
+    duplicates, but de-duplication cannot tell the difference and would delete them.
+    Silent data loss with no error anywhere — the worst failure mode there is.
+    """
+    ts = datetime(2026, 7, 15, 12, 0, 0, 123_000, tzinfo=timezone.utc)
+    obs = StationSimulator(TLV, seed=1).observe(ts)
+    assert obs.to_dict()["observed_at"] == "2026-07-15T12:00:00.123Z"
+
+
+def test_observations_one_millisecond_apart_do_not_collide():
+    sim = StationSimulator(TLV, seed=1)
+    first = sim.observe(NOON_JULY)
+    second = sim.observe(NOON_JULY + timedelta(milliseconds=1))
+    dedup_key = lambda o: (o.station_id, o.to_dict()["observed_at"])  # noqa: E731
+    assert dedup_key(first) != dedup_key(second)
+
+
 def test_json_round_trip_preserves_the_contract():
     import json
 

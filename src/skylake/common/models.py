@@ -23,8 +23,15 @@ def to_iso(ts: datetime) -> str:
 
     Spark's ``from_json`` parses this without a format string, and it sorts
     lexicographically — both useful properties further down the pipeline.
+
+    **Millisecond precision is load-bearing, not cosmetic.** ``(station_id, observed_at)``
+    is the de-duplication key in Step 5. At second precision a station producing faster
+    than 1 record/second generates colliding keys, and de-duplication would silently
+    delete legitimate observations — wrong numbers, no error. Real stations report every
+    15 minutes so this never shows up in production data; the simulator compresses time,
+    which is exactly the kind of thing a simulator is for.
     """
-    return ts.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return ts.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 @dataclass(frozen=True)

@@ -41,7 +41,7 @@ def test_observed_at_is_timezone_aware():
     """Open-Meteo returns naive timestamps; treating them as local time would be a silent bug."""
     obs = open_meteo.parse(TLV, SAMPLE)
     assert obs.observed_at.tzinfo is not None
-    assert obs.to_dict()["observed_at"] == "2026-12-07T10:00:00Z"
+    assert obs.to_dict()["observed_at"] == "2026-12-07T10:00:00.000Z"
 
 
 def test_ingested_at_is_not_the_observation_time():
