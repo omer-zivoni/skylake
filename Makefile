@@ -52,6 +52,9 @@ test:  ## Run the fast unit tests (no JVM, no Docker)
 test-spark:  ## Run the Spark tests (needs Java; ~20s to start a JVM)
 	$(PY) -m pytest tests/spark -v
 
+explore:  ## Interactive REPL with Spark and sample data pre-loaded
+	$(PY) -i scripts/explore.py
+
 test-all:  ## Everything
 	$(PY) -m pytest tests
 
