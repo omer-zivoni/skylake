@@ -8,8 +8,10 @@ data is **wrong** — malformed, duplicated, 45 minutes late, or quietly in the 
 Every design decision here exists to handle one of those cases, and every one of them has
 a test.
 
-> **Status: Steps 0–1 complete.** Kafka is up, both producers work, the fault injector is
-> tested. Spark lands in Step 2. See [docs/DESIGN.md](docs/DESIGN.md) for the full plan.
+> **Status: Steps 0–1 complete, Step 2 in progress.** Kafka is up, both producers work,
+> the fault injector is tested. The Spark plumbing and its test suite are in place; the
+> streaming job itself is being written against those tests — see
+> [docs/STEP2.md](docs/STEP2.md). Full plan in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Architecture
 

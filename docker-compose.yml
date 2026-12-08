@@ -98,5 +98,29 @@ services:
     command: ["produce", "--rate", "20", "--chaos"]
     restart: on-failure
 
+  # Step 2. Spark runs in *local mode* inside this container — driver and executors in
+  # one JVM. A real spark-master/spark-worker cluster arrives in Step 8, and the job
+  # code will not change when it does. That is the point of Step 8.
+  spark-job:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: skylake-app:latest
+    container_name: skylake-spark-job
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SKYLAKE_DATA_DIR: /app/data
+      SPARK_LOG_LEVEL: WARN
+    volumes:
+      # Bind mount, not a named volume: the Delta files land in ./data in your working
+      # copy, so you can inspect them from PyCharm and from the host. .gitignore keeps
+      # them out of git.
+      - ./data:/app/data
+    command: ["stream-bronze"]
+    restart: on-failure
+
 volumes:
   kafka-data:

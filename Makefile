@@ -43,8 +43,30 @@ produce:  ## Produce clean traffic until you stop it
 poll:  ## Fetch one round of real observations from Open-Meteo
 	docker compose run --rm producer poll --iterations 1
 
-test:  ## Run the unit tests
+test:  ## Run the fast unit tests (no JVM, no Docker)
 	$(PY) -m pytest tests/unit
+
+test-spark:  ## Run the Spark tests (needs Java; ~20s to start a JVM)
+	$(PY) -m pytest tests/spark -v
+
+test-all:  ## Everything
+	$(PY) -m pytest tests
+
+stream:  ## Run the bronze streaming job against the live topic
+	docker compose up -d spark-job
+	docker compose logs -f spark-job
+
+bronze:  ## Show what has landed in the bronze table
+	docker compose run --rm --entrypoint python spark-job -c "\
+	from skylake.common.spark import build_session, bronze_path; \
+	s = build_session('inspect-bronze'); \
+	df = s.read.format('delta').load(bronze_path()); \
+	print('rows:', df.count()); \
+	df.orderBy('kafka_offset', ascending=False).show(10, truncate=60); \
+	df.groupBy('parse_ok').count().show()"
+
+verify-restart:  ## Kill the streaming job mid-batch, restart it, prove nothing was lost
+	bash scripts/verify_restart.sh
 
 lint:  ## Check formatting and lint rules
 	$(VENV)/bin/ruff check src tests

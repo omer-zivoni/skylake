@@ -33,6 +33,13 @@ def _build_parser() -> argparse.ArgumentParser:
     poll.add_argument("--interval", type=float, default=900.0, help="seconds between polls")
     poll.add_argument("--iterations", type=int, default=None)
 
+    stream = sub.add_parser("stream-bronze", help="Kafka -> bronze Delta (Spark Streaming)")
+    stream.add_argument(
+        "--trigger",
+        default="5 seconds",
+        help="processing-time interval, or 'availableNow' to drain the topic and stop",
+    )
+
     return parser
 
 
@@ -53,6 +60,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "poll":
         producer.run_poll(interval_sec=args.interval, iterations=args.iterations)
+        return 0
+
+    if args.command == "stream-bronze":
+        # Imported here, not at module scope: starting a JVM costs seconds, and
+        # `skylake produce` has no business paying for Spark.
+        from skylake.streaming import bronze_job
+
+        bronze_job.run(trigger=args.trigger)
         return 0
 
     raise AssertionError(f"unhandled command: {args.command}")

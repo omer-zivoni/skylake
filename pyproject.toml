@@ -9,6 +9,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Pinned exactly, not range-pinned. PySpark, the Kafka connector and Delta must agree
+# on both Spark version and Scala suffix; a mismatch fails at runtime with a
+# NoSuchMethodError naming a class you have never heard of. See common/spark.py.
+spark = [
+    "pyspark==3.5.3",
+    "delta-spark==3.2.1",
+]
 dev = [
     "pytest>=8.3,<9",
     "ruff>=0.8,<1",
@@ -24,6 +31,9 @@ packages = ["src/skylake"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "spark: needs a local SparkSession and a JVM (slow; excluded from `make test`)",
+]
 
 [tool.ruff]
 line-length = 100
