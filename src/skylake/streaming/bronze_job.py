@@ -92,7 +92,18 @@ def parse_observations(raw: DataFrame) -> DataFrame:
       - ``to_date(...)`` for ``dt``.
       - ``isNotNull()`` on the right column for ``parse_ok`` — see the trap above.
     """
-    raise NotImplementedError("Step 2: implement parse_observations")
+    # SCAFFOLD — a deliberately incomplete first attempt, here so there is something to
+    # set a breakpoint on. It decodes the bytes and parses the JSON, and that is all;
+    # the tests will still fail. Build the rest out from here, one failing test at a
+    # time, and delete this comment when you are done.
+    from pyspark.sql.functions import col, from_json
+
+    decoded = raw.select(
+        col("key").cast("string").alias("raw_key"),
+        col("value").cast("string").alias("raw_value"),
+    )
+    parsed = decoded.withColumn("obs", from_json(col("raw_value"), OBSERVATION_SCHEMA))
+    return parsed
 
 
 def read_kafka_stream(spark: SparkSession, kafka: KafkaConfig | None = None) -> DataFrame:

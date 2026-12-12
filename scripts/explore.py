@@ -14,10 +14,20 @@ Pre-loaded names:
     missing            valid JSON with temp_c removed
     every              one record of every kind, including a duplicate pair
     kafka_df(fault)    build your own: kafka_df("late_event"), kafka_df(None), ...
+    parse              your parse_observations, as it is on disk right now
+    reload()           re-read bronze_job.py after you edit it, and rebind `parse`
     F                  pyspark.sql.functions
     OBSERVATION_SCHEMA the target schema
 
-Try this first — it is the whole problem in four lines:
+The loop: edit bronze_job.py in PyCharm, then here::
+
+    reload()
+    parse(every).columns
+    parse(every).show()
+
+Paste the CODE only — not the leading ">>> ". Python treats those as syntax.
+
+Try this first — it is the whole problem in four lines::
 
     decoded = every.select(F.col("value").cast("string").alias("raw_value"))
     parsed  = decoded.withColumn("obs", F.from_json("raw_value", OBSERVATION_SCHEMA))
@@ -82,6 +92,25 @@ raw = kafka_df(None)
 bad = kafka_df("parse_error")
 missing = kafka_df("schema_violation")
 every = all_faults()
+
+
+def reload():
+    """Re-read bronze_job.py from disk and rebind ``parse`` to the new version.
+
+    Python caches imported modules, so editing a file has no effect on a running
+    interpreter until you reload it. This keeps the JVM alive across edits, which turns
+    a 4-second feedback loop into an instant one.
+    """
+    import importlib
+
+    from skylake.streaming import bronze_job
+
+    importlib.reload(bronze_job)
+    globals()["parse"] = bronze_job.parse_observations
+    return bronze_job.parse_observations
+
+
+parse = reload()
 
 if __name__ == "__main__":
     print(__doc__)
