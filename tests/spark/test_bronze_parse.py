@@ -151,6 +151,24 @@ def test_dt_is_the_date_of_the_observation(spark):
     assert one(spark).dt == date(2026, 7, 15)
 
 
+def test_dt_comes_from_event_time_not_arrival_time(spark):
+    """The midnight case, which is the only one that tells the two clocks apart.
+
+    A reading taken at 23:50 but received by Kafka at 00:05 belongs to the *earlier*
+    day. Derive dt from the Kafka timestamp instead and that record lands in tomorrow's
+    partition — so a backfill of the 15th silently misses it, and both days' aggregates
+    are wrong. Everywhere else in the suite the two clocks agree, so this is the test
+    that actually pins the behaviour down.
+    """
+    observed = datetime(2026, 7, 15, 23, 50, tzinfo=timezone.utc)
+    arrived_at_kafka = datetime(2026, 7, 16, 0, 5, tzinfo=timezone.utc)
+    obs = StationSimulator(TLV, seed=5).observe(observed)
+    rows = [(obs.key, obs.to_json(), "weather.obs.raw", 0, 1, arrived_at_kafka)]
+
+    row = parse_observations(spark.createDataFrame(rows, KAFKA_SOURCE_SCHEMA)).collect()[0]
+    assert row.dt == date(2026, 7, 15)
+
+
 def test_kafka_coordinates_are_preserved(spark):
     """Without these, a bronze row cannot be traced back to the message it came from."""
     from pyspark.sql.functions import date_format

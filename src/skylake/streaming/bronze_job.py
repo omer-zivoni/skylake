@@ -21,10 +21,11 @@ functions around it do nothing but wire it to a source and a sink.
 from __future__ import annotations
 
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql.functions import col, from_json, to_date
 
 from skylake.common import spark as spark_common  # noqa: F401  (you will need it)
 from skylake.common.config import KafkaConfig
-from skylake.streaming.schema import OBSERVATION_SCHEMA  # noqa: F401  (you will need it)
+from skylake.streaming.schema import OBSERVATION_SCHEMA
 
 
 def parse_observations(raw: DataFrame) -> DataFrame:
@@ -92,18 +93,41 @@ def parse_observations(raw: DataFrame) -> DataFrame:
       - ``to_date(...)`` for ``dt``.
       - ``isNotNull()`` on the right column for ``parse_ok`` — see the trap above.
     """
-    # SCAFFOLD — a deliberately incomplete first attempt, here so there is something to
-    # set a breakpoint on. It decodes the bytes and parses the JSON, and that is all;
-    # the tests will still fail. Build the rest out from here, one failing test at a
-    # time, and delete this comment when you are done.
-    from pyspark.sql.functions import col, from_json
-
+    # Stage 1 — everything that comes off the Kafka envelope. `value` is used twice:
+    # kept verbatim as raw_value (so a DLQ record can be replayed, and so bronze can be
+    # reparsed after a parser fix) and, below, parsed.
     decoded = raw.select(
         col("key").cast("string").alias("raw_key"),
         col("value").cast("string").alias("raw_value"),
+        col("topic").alias("kafka_topic"),
+        col("partition").alias("kafka_partition"),
+        col("offset").alias("kafka_offset"),
+        col("timestamp").alias("kafka_timestamp"),
     )
+
+    # Stage 2 — parse. PERMISSIVE mode, so malformed input yields an all-null struct
+    # rather than an exception; nothing is dropped here.
     parsed = decoded.withColumn("obs", from_json(col("raw_value"), OBSERVATION_SCHEMA))
-    return parsed
+
+    # Stage 3 — flatten, and derive the two computed columns. Both depend on `obs`, so
+    # neither can be built before stage 2.
+    return parsed.select(
+        "obs.*",
+        "raw_key",
+        "raw_value",
+        # station_id is present in every well-formed message and is never optional, so
+        # its absence means the payload did not parse at all. Checking `obs` itself
+        # would be true even for garbage; checking temp_c would wrongly condemn the
+        # schema_violation records, which parse fine and are merely incomplete.
+        col("obs.station_id").isNotNull().alias("parse_ok"),
+        "kafka_topic",
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        # Event time, not arrival time: a reading taken at 23:50 and received at 00:05
+        # belongs to the earlier day's partition.
+        to_date(col("obs.observed_at")).alias("dt"),
+    )
 
 
 def read_kafka_stream(spark: SparkSession, kafka: KafkaConfig | None = None) -> DataFrame:
