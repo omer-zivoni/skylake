@@ -15,6 +15,7 @@ Pre-loaded names:
     every              one record of every kind, including a duplicate pair
     kafka_df(fault)    build your own: kafka_df("late_event"), kafka_df(None), ...
     parse              your parse_observations, as it is on disk right now
+    topic()            the REAL Kafka topic as a batch DataFrame (`make peek` only)
     reload()           re-read bronze_job.py after you edit it, and rebind `parse`
     F                  pyspark.sql.functions
     OBSERVATION_SCHEMA the target schema
@@ -37,6 +38,7 @@ Try this first — it is the whole problem in four lines::
 
 from __future__ import annotations
 
+import os
 import random
 from datetime import datetime, timezone
 
@@ -44,6 +46,7 @@ from datetime import datetime, timezone
 # they are pre-imported so you can reach for them without typing an import first.
 from pyspark.sql import functions as F  # noqa: F401, N812
 
+from skylake.common.config import KafkaConfig
 from skylake.common.spark import build_session
 from skylake.ingest.chaos import FAULT_ORDER, ChaosConfig, apply_chaos
 from skylake.ingest.simulator import StationSimulator
@@ -53,7 +56,31 @@ from skylake.streaming.schema import OBSERVATION_SCHEMA  # noqa: F401
 TLV = STATIONS_BY_ID["IL-TLV-01"]
 TS = datetime(2026, 7, 15, 12, 30, 45, 123_000, tzinfo=timezone.utc)
 
-spark = build_session("explore", with_packages=False)
+# `make explore` keeps this False: no Ivy resolution, no jars, a session in ~3 seconds,
+# and the fabricated frames below are enough to build a transformation against.
+# `make peek` sets EXPLORE_KAFKA=1 to get the Kafka connector, so you can point the same
+# function at the real topic. The first run downloads jars to ~/.ivy2 and takes a minute.
+WITH_KAFKA = os.environ.get("EXPLORE_KAFKA") == "1"
+
+spark = build_session("explore", with_packages=WITH_KAFKA)
+
+
+def topic(name: str = "weather.obs.raw", starting: str = "earliest"):
+    """Read a Kafka topic as a *batch* DataFrame — same six columns as the stream.
+
+    Batch, not streaming, so you can call .count() and .show() on it. Needs EXPLORE_KAFKA=1,
+    i.e. `make peek`.
+    """
+    if not WITH_KAFKA:
+        raise RuntimeError("no Kafka jars here — use `make peek`, not `make explore`")
+    return (
+        spark.read.format("kafka")
+        .option("kafka.bootstrap.servers", KafkaConfig.from_env().bootstrap_servers)
+        .option("subscribe", name)
+        .option("startingOffsets", starting)
+        .load()
+    )
+
 
 # Same shape Spark's Kafka source produces, so what you build here behaves like the
 # real thing.

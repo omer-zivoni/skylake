@@ -52,8 +52,11 @@ test:  ## Run the fast unit tests (no JVM, no Docker)
 test-spark:  ## Run the Spark tests (needs Java; ~20s to start a JVM)
 	$(PY) -m pytest tests/spark -v
 
-explore:  ## Interactive REPL with Spark and sample data pre-loaded
+explore:  ## Interactive REPL with Spark and sample data pre-loaded (fast, no Kafka)
 	$(PY) -i scripts/explore.py
+
+peek:  ## Same REPL, but with the Kafka jars so topic() reads the real broker
+	EXPLORE_KAFKA=1 $(PY) -i scripts/explore.py
 
 test-all:  ## Everything
 	$(PY) -m pytest tests
