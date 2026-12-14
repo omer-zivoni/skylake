@@ -8,9 +8,11 @@ data is **wrong** — malformed, duplicated, 45 minutes late, or quietly in the 
 Every design decision here exists to handle one of those cases, and every one of them has
 a test.
 
-> **Status: Steps 0–1 complete, Step 2 in progress.** Kafka is up, both producers work,
-> the fault injector is tested, and the Kafka→bronze parser passes 20 tests. The Delta
-> sink is next — see [docs/STEP2.md](docs/STEP2.md).
+> **Status: Steps 0–2 complete.** Kafka → Spark Structured Streaming → bronze Delta runs
+> end to end: ~90,000 rows landed, partitioned by observation date. Verified exactly-once
+> by `kill -9`ing the job mid-batch and asserting that the row count equals the number of
+> distinct `(kafka_partition, kafka_offset)` pairs. Step 3 adds the dead-letter queue —
+> bronze currently drops unparseable records silently, on purpose.
 >
 > **[docs/DECISIONS.md](docs/DECISIONS.md) is the one to read** — every non-obvious
 > choice, why it was made, what was rejected, and what it costs. Full plan in
