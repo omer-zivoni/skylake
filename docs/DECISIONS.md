@@ -185,8 +185,23 @@ and Spark commits the Kafka offsets, and a restart resumes from the last *commit
 batch. That is what lets `make verify-restart` assert zero duplicates after a `kill -9`.
 Without a transactional format the honest claim would be at-least-once, not exactly-once.
 
-**Rejected.** `format("parquet")` — simpler, one less dependency, and the files are
-identical. Loses all four properties above.
+**Rejected: plain Parquet.** Simpler, one less dependency, and the data files are
+byte-identical. Loses all four properties above.
+
+**Rejected: Apache Iceberg.** Not a layer *above* Delta — a competitor to it. Both are
+table formats over Parquet solving the same problem with near-identical designs
+(`replaceWhere` ↔ `overwritePartitions`, transaction log ↔ manifest files). Running both
+would mean two formats managing the same files, which is a conflict rather than a stack.
+
+Iceberg is arguably the better career bet: vendor-neutral, Apache-governed, and read
+natively by Snowflake and BigQuery — relevant given the Snowflake work this project sits
+alongside. Delta was chosen because the local setup is a pip install and two session
+configs, while Iceberg wants a catalog. **The concepts transfer completely**, so
+switching later is syntax, not re-learning. At a company already on Snowflake, Iceberg
+would be the right call.
+
+**Not locked in either way.** Bronze is ordinary Parquet files plus a metadata directory.
+DuckDB, Pandas or an Iceberg migration could be pointed at those files tomorrow.
 
 **Cost.** An extra jar and two session configs (`spark.sql.extensions` and
 `spark.sql.catalog.spark_catalog`), which must stay version-matched to Spark. Omitting
@@ -511,3 +526,81 @@ handed over as an exercise.
 **Why.** It found two bugs in the specification: the PERMISSIVE null-struct behaviour, and
 the `collect()` timezone conversion. Both would have cost hours of debugging a test that
 was itself wrong. **A specification nobody has executed is a hypothesis.**
+
+---
+
+## Appendix A — how Delta Lake actually works
+
+Not a decision, but the mechanism several decisions above depend on, and the thing worth
+being able to explain on a whiteboard.
+
+### The problem
+
+A directory of Parquet files has no notion of "the table". It is just files. So a job
+that dies mid-write leaves partial files that readers include; a reader scanning while a
+writer appends sees some new files and not others; overwriting one day means deleting a
+directory and rewriting it, during which that day does not exist; and nothing records
+the schema or what the table looked like yesterday.
+
+### The idea
+
+**Do not let readers list the directory.** Make them read a log that says which files
+currently count. Delta is Parquet files plus `_delta_log/`, an append-only sequence of
+numbered JSON commits.
+
+### Anatomy of a commit
+
+Each `_delta_log/0000...N.json` is one atomic commit containing *actions*:
+
+| Action | Meaning |
+|---|---|
+| `commitInfo` | What happened: operation, row count, files added, engine version. A free audit trail. |
+| `metaData` | The schema, stored in the log rather than inferred from files — which is how a Delta table can *reject* a mismatched write. |
+| `add` / `remove` | This file is now part of the table / no longer is. `remove` deletes nothing; the file stays on disk, which is what makes time travel possible and why `VACUUM` exists. |
+| `txn` | `{appId, version}` — the streaming query id and its micro-batch number. |
+
+### How a read works
+
+`spark.read.format("delta").load(path)` does not list directories. It reads the log from
+the latest checkpoint, replays `add`/`remove` to compute the current file set, and reads
+only those files. Every property follows from that one indirection:
+
+- a crashed write left files but never committed → no `add` → **invisible**
+- a reader pins its log version → **snapshot isolation** while the stream appends
+- replay only to version N → **time travel**
+- swap `add`s and `remove`s for one `dt` in a single commit → **atomic partition
+  overwrite**
+
+### `txn` is the exactly-once mechanism
+
+From this project's own log, commit 3:
+
+```json
+{"txn":{"appId":"5b17557b-30e7-45d7-8396-8ae93c245bf2","version":3}}
+```
+
+On `kill -9`, Spark may have read offsets for a batch without committing it. On restart
+it re-attempts that batch. Delta sees `appId=5b17…, version=3` already in the log and
+**ignores the duplicate write**.
+
+That is the whole of "exactly-once": not that the work happens once, but that the
+*commit* is idempotent. The work may well happen twice; only one commit survives. This
+is what `scripts/verify_restart.sh` demonstrates, and why the claim is defensible rather
+than marketing.
+
+### Two unrelated things called "checkpoint"
+
+| | Written by | Contains | Lives in |
+|---|---|---|---|
+| Spark streaming checkpoint | Spark | committed Kafka offsets, query state | `data/_checkpoints/bronze/` |
+| Delta log checkpoint | Delta | the full file list as of version N, every 10 commits | `_delta_log/*.checkpoint.parquet` |
+
+Spark's is how a restarted query knows where it stopped. Delta's is log compaction, so
+readers start from the newest snapshot instead of replaying from commit 0 — without it,
+a table with a million commits would take minutes just to decide which files to read.
+
+### The one-sentence version
+
+**Delta is Parquet plus an append-only log of which files count.** Atomicity, isolation,
+time travel, idempotent writes and partition overwrite are all consequences of that
+single indirection.

@@ -73,6 +73,7 @@ credentials. Spark runs in **local mode inside the app container** until Step 8.
 | Packaging | **Docker** + compose | one app image, multi-service stacks, healthchecks, volumes, networks |
 | Tests | pytest, chispa, **testcontainers** | unit / integration / e2e separation |
 | Data quality | your own `quality/` module (~80 lines) | you can explain every check; swap in Great Expectations later if you want |
+| Query layer | **DuckDB** | the right tool for single-machine analysis; reads the lake's Parquet directly, no JVM |
 | Serving | FastAPI + Streamlit | a visible, demoable front door |
 | CI | GitHub Actions | the whole suite on every push |
 
@@ -191,13 +192,31 @@ Add the **reconciliation job**: for a completed day, compare speed-layer `metric
 against batch `metrics_daily` and assert the deltas are explained only by late events.
 **Done when:** `make test-e2e` runs from zero, green, repeatably, in CI.
 
-### Step 8 — Real Spark cluster + serving (1–2 days)
+### Step 8 — Real Spark cluster, DuckDB, and serving (2 days)
 Add `spark-master` + `spark-worker` containers (≈15 lines of compose); submit the same jobs to the
 cluster instead of local mode. Nothing in your code changes — that's the lesson. Open the Spark UI
 and find a skewed stage.
+
+Then add **DuckDB** as the interactive query layer — `make query`:
+
+```sql
+SELECT dt, count(*) FROM 'data/bronze/observations/dt=*/*.parquet' GROUP BY dt;
+```
+
+Milliseconds, in-process, no JVM. Compare it against `make bronze`, which takes ~15 seconds to
+answer the same question because it starts a Spark session first. **The point isn't the speed,
+it's the tool choice:** Spark is a distributed engine, and using it to count rows on one machine is
+the wrong instrument. *"Spark for the pipeline, DuckDB for analysis, and here is the measured
+difference"* is a more senior answer than reaching for Spark reflexively.
+
+DuckDB reads the Parquet files directly — no export, no copy — which also demonstrates the
+lakehouse isn't locked to one engine. Its Delta extension can honour the transaction log if you
+want correctness over convenience.
+
 Then FastAPI: `/stations`, `/stations/{id}/latest`, `/stations/{id}/daily`, `/health`, `/dq/latest`,
-plus a small Streamlit dashboard.
-**Done when:** you can screen-record a 90-second demo of the whole thing.
+plus a small Streamlit dashboard. The API should query DuckDB, not Spark — a read API that boots a
+JVM per request would be absurd, and noticing that is part of the exercise.
+**Done when:** you can screen-record a 90-second demo, and `make query` answers in under a second.
 
 ### Step 9 — Write-up (1 day)
 README with the architecture diagram, the fault table from §5, how to run it, and two sections that
