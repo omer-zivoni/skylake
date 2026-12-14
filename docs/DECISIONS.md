@@ -398,6 +398,48 @@ hold.
 **Cost.** If Step 3 were abandoned here, the project would ship a pipeline that loses
 ~2% of its input silently. The discomfort is the point.
 
+### The restart check counts in one action, not two
+
+**Decision.** `verify_restart.sh` computes both figures in a single `df.agg(count,
+countDistinct)` rather than calling `.count()` twice.
+
+**Why.** A Spark DataFrame is lazy and re-reads its source for every action. With the
+streaming job still appending, two separate counts describe two different Delta
+versions. The first run of this script reported:
+
+```
+ROWS=84308 DISTINCT_OFFSETS=84412
+```
+
+More distinct `(partition, offset)` pairs than rows — impossible for any fixed table,
+and the signature of having measured two different tables. The verdict was still
+correct, but a check that can print an impossible number is not trustworthy enough to be
+the evidence for the project's headline claim.
+
+One action means one snapshot, so the comparison is sound.
+
+**Cost.** `countDistinct` across all partitions is a shuffle, so it is slower than two
+naive counts. Irrelevant for a verification script run by hand.
+
+**Related.** The same laziness showed up reading Kafka in the REPL (`k.count()` = 1570,
+then a `groupBy` totalling 1601) and reading bronze (three actions, three different
+totals). Worth stating plainly: **in Spark, two actions over a live source are two
+different questions.** Any check that compares numbers must gather them in one action.
+
+### Verifying on `(kafka_partition, kafka_offset)`, not the business key
+
+**Decision.** The duplicate check keys on Kafka coordinates.
+
+**Why.** `(station_id, observed_at)` has *legitimate* duplicates — the producer emits 20
+records/sec across 8 stations, so some genuinely share a millisecond, and the chaos
+injector adds real duplicates on purpose. Measured on the live table: 2,321 duplicate
+business keys in ~70k rows. A check on that key could never distinguish "the job
+reprocessed a batch" from "the data contains duplicates by design".
+
+`(kafka_partition, kafka_offset)` is unique per message by construction, so any repeat
+means the job processed the same message twice — exactly what the restart test is
+looking for.
+
 ---
 
 ## 7. Packaging

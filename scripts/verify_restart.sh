@@ -14,15 +14,26 @@ cd "$(dirname "$0")/.."
 
 inspect() {
   docker compose run --rm --entrypoint python spark-job -c "
+from pyspark.sql.functions import count, countDistinct
 from skylake.common.spark import build_session, bronze_path
 s = build_session('verify-restart')
 try:
     df = s.read.format('delta').load(bronze_path())
 except Exception:
     print('EMPTY'); raise SystemExit
-rows = df.count()
-distinct = df.select('kafka_partition', 'kafka_offset').distinct().count()
-print(f'ROWS={rows} DISTINCT_OFFSETS={distinct}')
+
+# ONE action, so both numbers describe the same Delta snapshot.
+#
+# Counting separately is a race: the streaming job commits new files between the two
+# actions, Spark re-reads the table for each, and the figures end up describing
+# different versions. That produced 84308 rows against 84412 distinct offsets -- more
+# distinct values than rows, which is impossible for any fixed table and is the
+# signature of having measured two different tables.
+row = df.agg(
+    count('*').alias('rows'),
+    countDistinct('kafka_partition', 'kafka_offset').alias('distinct_offsets'),
+).collect()[0]
+print(f'ROWS={row.rows} DISTINCT_OFFSETS={row.distinct_offsets}')
 " 2>/dev/null | grep -E '^(ROWS|EMPTY)'
 }
 

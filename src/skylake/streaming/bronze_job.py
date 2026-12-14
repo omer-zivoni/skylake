@@ -194,4 +194,14 @@ def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None
     ``awaitTermination()``. Use ``spark_common.bronze_path()`` and
     ``spark_common.checkpoint_path("bronze")`` for the locations.
     """
-    raise NotImplementedError("Step 2: implement run")
+    spark = spark_common.build_session("skylake-bronze")
+    stream = read_kafka_stream(spark, kafka)
+
+    query = write_bronze(
+        parse_observations(stream),
+        checkpoint=spark_common.checkpoint_path("bronze"),
+        path=spark_common.bronze_path(),
+        trigger=trigger,
+    )
+
+    query.awaitTermination()
