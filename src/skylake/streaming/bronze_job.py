@@ -1,21 +1,15 @@
-"""Step 2: Kafka -> bronze Delta.
+"""The speed layer: Kafka -> bronze Delta.
 
-YOUR JOB. Four functions are stubbed out below; the tests in ``tests/spark/`` are the
-specification. Work top to bottom:
+Reads ``weather.obs.raw`` as a stream, turns each Kafka message into a typed row, and
+appends it to a Delta table partitioned by observation date.
 
-    make test-spark          # all failing to start with
-    # implement parse_observations  -> most of the tests go green
-    # implement the three streaming functions -> `make stream` works end to end
+The shape of this module is the point. ``parse_observations`` is a **pure DataFrame
+transformation** — DataFrame in, DataFrame out, no session, no I/O, no Kafka. The three
+functions around it do nothing but attach it to a source and a sink. That split is why
+the logic can be tested against fabricated input, and why the identical function runs
+unchanged over a batch DataFrame and a streaming one.
 
-Read ``docs/STEP2.md`` first. It explains the concepts, in the order you need them.
-
-The design that matters, before you start:
-
-``parse_observations`` is a **pure DataFrame transformation** — DataFrame in, DataFrame
-out, no I/O, no session, no Kafka. That is what lets the tests feed it a hand-built
-DataFrame and assert on exact values. Every transformation in this project follows that
-rule, and it is the single biggest reason this pipeline is testable at all. The streaming
-functions around it do nothing but wire it to a source and a sink.
+Every option chosen here is explained in ``docs/DECISIONS.md`` §6.
 """
 
 from __future__ import annotations
@@ -23,7 +17,7 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.functions import col, from_json, to_date
 
-from skylake.common import spark as spark_common  # noqa: F401  (you will need it)
+from skylake.common import spark as spark_common
 from skylake.common.config import KafkaConfig
 from skylake.streaming.schema import OBSERVATION_SCHEMA
 
@@ -63,35 +57,17 @@ def parse_observations(raw: DataFrame) -> DataFrame:
         kafka_timestamp TIMESTAMP  } time fields
         dt              DATE       date of observed_at — the bronze partition column
 
-    THE DISTINCTION THAT MATTERS, and the thing most people get wrong:
+    ``parse_ok`` separates two different failures that are easy to conflate:
 
-        malformed JSON        -> parse_ok = FALSE   (a producer bug)
-        valid JSON, no temp_c -> parse_ok = TRUE    (a contract violation)
+        malformed JSON        -> parse_ok = FALSE   a producer bug
+        valid JSON, no temp_c -> parse_ok = TRUE    a contract violation
 
-    A ``schema_violation`` record parses perfectly well. It is structurally fine and
-    semantically broken. Step 3 is built on telling those two apart, because they have
-    different causes, different fixes and different alerts. If your ``parse_ok`` is true
-    only when every field is present, the tests will tell you.
+    A record missing a field parses perfectly well — it is structurally fine and
+    semantically broken. The two have different causes, fixes and alerts, and Step 3
+    routes them differently.
 
-    THE TRAP, and it is a good one:
-
-        ``from_json`` defaults to PERMISSIVE mode, and PERMISSIVE does not do what the
-        name suggests. On malformed input it returns a *struct whose every field is
-        null* — NOT a null struct. So ``col("obs").isNotNull()`` is TRUE even for
-        complete garbage, and the obvious implementation of ``parse_ok`` is true for
-        everything. What you actually have to distinguish is:
-
-            malformed JSON        -> struct with ALL fields null
-            valid JSON, no temp_c -> struct with ONLY temp_c null
-
-        Which single field, present in every well-formed message, separates those?
-
-    Hints, in the order you will want them:
-      - ``col("value").cast("string")`` decodes the bytes.
-      - ``from_json(json_string, OBSERVATION_SCHEMA)`` gives you a struct column.
-      - ``obs.*`` in a ``select`` explodes a struct into top-level columns.
-      - ``to_date(...)`` for ``dt``.
-      - ``isNotNull()`` on the right column for ``parse_ok`` — see the trap above.
+    Nothing is filtered here. Every input row yields exactly one output row, which is
+    what makes ``count(raw) == count(bronze) + count(dlq)`` arithmetic hold.
     """
     # Stage 1 — everything that comes off the Kafka envelope. `value` is used twice:
     # kept verbatim as raw_value (so a DLQ record can be replayed, and so bronze can be
@@ -136,13 +112,17 @@ def read_kafka_stream(spark: SparkSession, kafka: KafkaConfig | None = None) -> 
     Returns a *streaming* DataFrame — a query definition, not data. Nothing is read
     until a write stream starts.
 
-    Decisions to make, and to be able to justify:
-      - ``startingOffsets``: ``earliest`` or ``latest``? Note that this only applies when
-        there is no checkpoint; afterwards the checkpoint always wins.
-      - ``maxOffsetsPerTrigger``: bounding a micro-batch is what stops the first run
-        against a full topic from trying to read everything at once.
-      - ``failOnDataLoss``: what *should* happen if Kafka aged out records the job had
-        not reached yet? There is a defensible answer either way; pick one on purpose.
+    The three options, each argued in ``docs/DECISIONS.md`` §6:
+
+      - ``startingOffsets=earliest`` — bronze is an archive, so it reads the backlog
+        rather than starting with a hole. Applies only when there is no checkpoint;
+        afterwards the checkpoint wins, so this is not "re-read everything on restart".
+      - ``maxOffsetsPerTrigger=2000`` — caps a micro-batch at ~400 rec/s against 20
+        rec/s production, so an hour of downtime recovers in about three minutes
+        without one enormous catch-up batch.
+      - ``failOnDataLoss=true`` — crash rather than skip a retention gap silently. Note
+        this also fires after a topic is deleted and recreated; the fix is to delete the
+        checkpoint, not to flip the flag.
     """
 
     kafka = kafka or KafkaConfig.from_env()
@@ -161,19 +141,20 @@ def read_kafka_stream(spark: SparkSession, kafka: KafkaConfig | None = None) -> 
 def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str = "5 seconds"):
     """Write the parsed stream to a Delta table, partitioned by ``dt``.
 
-    Return the ``StreamingQuery`` so the caller can await or stop it.
+    Returns the ``StreamingQuery`` so the caller can await or stop it.
 
-    For now, write only rows where ``parse_ok`` is true and let the rest fall on the
-    floor. That is the wrong behaviour and you should feel slightly uncomfortable about
-    it — silently dropping data is the failure mode this whole project exists to argue
-    against. Step 3 replaces the drop with a DLQ write. Leave it wrong for one step so
-    that the fix has something to fix.
+    ``trigger`` is either a processing-time interval like ``"5 seconds"`` or the literal
+    ``"availableNow"``, which drains whatever is currently in the topic and then stops.
 
-    ``trigger``: a processing-time interval like "5 seconds", or the literal string
-    ``"availableNow"``, which drains everything currently in the topic and then stops.
-    ``availableNow`` is what makes a streaming job testable — a test cannot wait forever.
+    .. warning::
+       Rows with ``parse_ok = false`` are dropped here, silently. That is temporary and
+       deliberate: it is the exact failure mode this project argues against, left in
+       place for one step so Step 3's dead-letter queue has something concrete to fix.
+       Roughly 2% of input is destroyed with no error and no record of it. See
+       ``docs/DECISIONS.md`` §6.
     """
-
+    # Two different keyword arguments, not two values of one. availableNow is what makes
+    # the job testable -- a processingTime query never terminates. See DECISIONS §6.
     mode = {"availableNow": True} if trigger == "availableNow" else {"processingTime": trigger}
 
     return (
@@ -188,11 +169,10 @@ def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str 
 
 
 def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None:
-    """Wire the three together and block until the query ends.
+    """Entry point for ``skylake stream-bronze``: read, parse, write, block.
 
-    Build a session with ``spark_common.build_session``, read, parse, write, then
-    ``awaitTermination()``. Use ``spark_common.bronze_path()`` and
-    ``spark_common.checkpoint_path("bronze")`` for the locations.
+    Deliberately thin. All of the logic is in ``parse_observations``; this only names
+    the locations and joins the three pieces together.
     """
     spark = spark_common.build_session("skylake-bronze")
     stream = read_kafka_stream(spark, kafka)
