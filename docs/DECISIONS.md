@@ -161,6 +161,38 @@ aggregates shift by the offset. This is a silent correctness bug, not a cosmetic
 locally by three hours. Timestamp assertions now render inside Spark via `date_format`,
 which honours the session timezone.
 
+### Delta Lake, not plain Parquet
+
+**Decision.** Bronze, silver and gold are Delta tables — `format("delta")`.
+
+**Why.** Delta is Parquet files plus an ordered transaction log (`_delta_log`) recording
+which files currently belong to the table. That one indirection buys four things this
+project actually needs:
+
+- **Atomic commits.** A micro-batch killed halfway leaves orphan Parquet files that no
+  reader counts, because the commit never landed. With plain Parquet, a reader would
+  happily include a half-written file.
+- **Snapshot isolation.** `make bronze` can read while the streaming job appends; the
+  reader pins a log version instead of seeing a table mid-update.
+- **`replaceWhere`.** Overwrite exactly one `dt` partition atomically — the mechanism
+  that makes the Step 5 backfill idempotent. The Parquet equivalent is "delete the
+  directory and rewrite it", during which the day does not exist for readers.
+- **Time travel.** Read the table as of commit N, to answer "what did the report see
+  before the backfill?"
+
+The crash-safety point is the load-bearing one for Step 2: Delta commits the data files
+and Spark commits the Kafka offsets, and a restart resumes from the last *committed*
+batch. That is what lets `make verify-restart` assert zero duplicates after a `kill -9`.
+Without a transactional format the honest claim would be at-least-once, not exactly-once.
+
+**Rejected.** `format("parquet")` — simpler, one less dependency, and the files are
+identical. Loses all four properties above.
+
+**Cost.** An extra jar and two session configs (`spark.sql.extensions` and
+`spark.sql.catalog.spark_catalog`), which must stay version-matched to Spark. Omitting
+them produces `Data source delta does not support streamed writing`, which does not
+mention the real cause. The log also accumulates: Step 10 adds `OPTIMIZE` and `VACUUM`.
+
 ### `spark.sql.shuffle.partitions = 8`
 
 **Decision.** Down from the default 200.

@@ -173,7 +173,15 @@ def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str 
     ``"availableNow"``, which drains everything currently in the topic and then stops.
     ``availableNow`` is what makes a streaming job testable — a test cannot wait forever.
     """
-    raise NotImplementedError("Step 2: implement write_bronze")
+    return(
+        parsed.filter("parse_ok")
+        .writeStream.format("delta")
+        .outputMode("append")
+        .partitionBy("dt")
+        .option("checkpointLocation", checkpoint)
+        .trigger(processingTime=trigger)
+        .start(path)
+    )
 
 
 def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None:
