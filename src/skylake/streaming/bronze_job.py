@@ -173,13 +173,16 @@ def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str 
     ``"availableNow"``, which drains everything currently in the topic and then stops.
     ``availableNow`` is what makes a streaming job testable — a test cannot wait forever.
     """
-    return(
+
+    mode = {"availableNow": True} if trigger == "availableNow" else {"processingTime": trigger}
+
+    return (
         parsed.filter("parse_ok")
         .writeStream.format("delta")
         .outputMode("append")
         .partitionBy("dt")
         .option("checkpointLocation", checkpoint)
-        .trigger(processingTime=trigger)
+        .trigger(**mode)
         .start(path)
     )
 

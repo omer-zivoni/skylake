@@ -294,7 +294,7 @@ downstream step that did not exist yet.
 
 ---
 
-## 6. `read_kafka_stream`
+## 6. The streaming job
 
 ### `startingOffsets = earliest`
 
@@ -341,6 +341,62 @@ offsets reset to 0 while the checkpoint expects a higher offset. The symptom is 
 crash-looping job with a cryptic error. The fix is to delete the checkpoint
 (`rm -rf data/_checkpoints/bronze`), **not** to flip the flag. Flipping it to silence an
 error is how real data loss gets normalised.
+
+### Two trigger modes, because `availableNow` is the testability hook
+
+**Decision.** `write_bronze` branches on its `trigger` argument:
+`availableNow=True` for the literal string `"availableNow"`, otherwise
+`processingTime=<the string>`.
+
+**Why.** They are different keyword arguments, not two values of one — passing
+`processingTime="availableNow"` fails with
+`Error parsing 'availableNow' to interval`. More importantly, the branch exists because
+**a `processingTime` query never terminates**, and a test cannot wait for a query that
+never ends. The alternative is start-sleep-stop: too short and you assert on an empty
+table, too long and the suite drags, and either way it is timing-dependent and flaky.
+`availableNow` drains what is currently in the topic and stops, so a test can
+`awaitTermination()` and assert on a known final state.
+
+Step 7's end-to-end test and `scripts/verify_restart.sh` both depend on this. Without
+it, neither can be written deterministically.
+
+**Cost.** Three lines of branching that look like pointless plumbing to anyone who does
+not know what `availableNow` is for — hence this entry, and a one-line pointer in the
+code.
+
+### `outputMode("append")`
+
+**Decision.** Append, not `update` or `complete`.
+
+**Why.** Bronze is immutable: rows arrive and are never revised, so there is nothing to
+update. `complete` would rewrite the entire table every micro-batch. `update` requires
+aggregation state the job does not have. Append is the only mode that matches what
+bronze *is*.
+
+### `partitionBy("dt")`
+
+**Decision.** One directory per observation date.
+
+**Why.** It is what makes Step 5's `replaceWhere` backfill possible — rewrite one day,
+leave every other day untouched. It also means a query filtered to a date range reads
+only those directories (partition pruning) instead of scanning the table.
+
+**Cost.** Partitioning by a high-cardinality column would produce the small-files
+problem immediately. A date is low-cardinality and aligns with how the data is queried
+and backfilled, which is the test for a good partition column.
+
+### Unparseable rows are dropped — deliberately, and only until Step 3
+
+**Decision.** `parsed.filter("parse_ok")` before the write.
+
+**Why.** Not because it is right. It is the exact failure mode this project argues
+against: silent data loss with no error and no record. It stays wrong for one step so
+that Step 3's DLQ has something concrete to fix, and so the invariant
+`count(raw) == count(bronze) + count(dlq)` can be shown failing before it is made to
+hold.
+
+**Cost.** If Step 3 were abandoned here, the project would ship a pipeline that loses
+~2% of its input silently. The discomfort is the point.
 
 ---
 
