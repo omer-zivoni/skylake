@@ -1,0 +1,383 @@
+# Decisions
+
+Every non-obvious choice in this project, with the reasoning and the alternative that was
+rejected. Written as it was built, not reconstructed afterwards.
+
+This file exists because *what* the code does is readable from the code; *why it does that
+rather than the obvious other thing* is not. If you are reviewing this project, this is
+the file to read.
+
+A note on format: each entry gives the decision, why, what was rejected, and what it
+costs. Nothing here is free — a decision with no downside is usually a decision that
+wasn't actually made.
+
+---
+
+## 1. Infrastructure
+
+### Kafka in KRaft mode, no ZooKeeper
+
+**Decision.** Single broker, `apache/kafka:3.9.1`, KRaft (the broker is its own controller).
+
+**Why.** ZooKeeper is deprecated in Kafka and removed in 4.0. Running it in a project
+built in 2026 would be teaching myself a dead architecture.
+
+**Cost.** Nothing, at this scale. A single-node KRaft cluster has no quorum, so this says
+nothing about how a real controller quorum behaves.
+
+### Six partitions on `weather.obs.raw`, three on the DLQ
+
+**Decision.** More partitions than currently needed.
+
+**Why.** Partition count can be increased but never decreased, and increasing it breaks
+key-to-partition stability — records for a station would start landing on a different
+partition, which destroys per-key ordering. Over-provisioning early is the cheap side of
+an asymmetric mistake. Six also lets Step 8 demonstrate parallel consumption without a
+reshuffle.
+
+**Observed consequence.** With 8 stations hashed over 6 partitions, two partitions are
+empty and one holds three stations. That is data skew, visible in the real topic:
+
+```
+partition 0:     0      partition 3:  1006
+partition 1:   982      partition 4:  1489   ← 3 stations
+partition 2:   492      partition 5:     0
+```
+
+Harmless at 8 keys; the same mechanism is the "one hot key" problem at scale.
+
+### Keyed by `station_id`
+
+**Decision.** Every record is produced with the station id as the Kafka key.
+
+**Why.** Kafka guarantees ordering only *within* a partition. Keying by station puts all
+of a station's records on one partition, in order — which de-duplication (Step 5) and
+windowed aggregation (Step 4) both depend on.
+
+**Rejected.** No key (round-robin). Even partition balance, no ordering guarantee.
+
+**Cost.** Balance now depends on key distribution — see the skew above. **Ordering and
+balance are in direct tension**, and this project chooses ordering.
+
+### Retention: 7 days raw, 30 days DLQ
+
+**Decision.** Rejects are kept four times longer than good data.
+
+**Why.** Good records are durable in bronze within seconds. A DLQ record is evidence of a
+bug, and bugs are investigated days or weeks later. The data you most need to still have
+is the data you have not yet looked at.
+
+### Topics created by an init container, not auto-created
+
+**Decision.** `kafka-init` runs `kafka-topics.sh --create` and exits.
+
+**Why.** Auto-created topics take broker defaults — usually one partition — and the
+configuration exists nowhere in git. Explicit creation makes partition count and
+retention reviewable.
+
+---
+
+## 2. Producer
+
+### Two sources: a simulator and the real Open-Meteo API
+
+**Decision.** Both, with different roles.
+
+**Why.** The API gives realism but one reading per station per ~15 minutes — far too slow
+to exercise a streaming pipeline, and almost always clean. The simulator gives volume,
+reproducibility (seeded), and deliberate corruption.
+
+**Cost.** Two code paths to maintain, and simulated data is only as realistic as its
+crude physics.
+
+### At most one fault per record
+
+**Decision.** `pick_fault` draws once and walks cumulative thresholds, so faults are
+mutually exclusive.
+
+**Why.** It makes the configured rate equal to the observed rate. With independent
+per-fault draws, records could carry two faults, rates would drift, and the invariant
+`count(raw) == count(bronze) + count(dlq)` could only be checked approximately.
+**The simplification is what makes the measurement exact.**
+
+**Cost.** Cannot model compound faults — a late record that is *also* malformed. Real
+failures do combine. Worth revisiting if the project ever models correlated failure.
+
+### The producer keeps a ledger of what it corrupted
+
+**Decision.** Fault counts are tallied and printed on exit; the label is never sent to
+Kafka.
+
+**Why.** It is independent ground truth. Without it, every downstream assertion is the
+pipeline grading its own homework. With it, "the job rejected 29 records" can be checked
+against "the producer corrupted 29 records".
+
+This caught a real bug — see §5.
+
+### `acks=all` and `enable.idempotence`
+
+**Decision.** Both on.
+
+**Why.** `acks=all` means the write is acknowledged only once every in-sync replica has
+it. Idempotence makes the broker de-duplicate producer *retries*, so a network blip
+cannot silently double-write. Without it, the duplicate rate measured downstream would
+include accidental duplicates and the chaos rate would be unverifiable.
+
+**Cost.** Slightly higher latency. Irrelevant here, and the correct default in general.
+
+---
+
+## 3. Spark
+
+### Spark 3.5.3, Scala 2.12, Delta 3.2.1 — pinned exactly
+
+**Decision.** Exact pins, not ranges, in `pyproject.toml` and `common/spark.py`.
+
+**Why.** PySpark, the Kafka connector and Delta are three separately released artefacts
+that must agree on both Spark version and Scala suffix. A `_2.13` jar on a `_2.12` Spark
+fails at *runtime* with a `NoSuchMethodError` naming an internal class. The failure is
+late, cryptic, and gives no hint of the real cause.
+
+**Rejected.** Spark 4.x — requires Java 17+, and the dev machine has Java 11.
+
+### Local mode until Step 8
+
+**Decision.** Driver and executors in one JVM, inside one container.
+
+**Why.** Complexity should arrive when it teaches something. A spark-master and
+spark-worker pair adds containers and failure modes without changing a line of job code.
+Step 8 adds them specifically to demonstrate that the code does not change — which is a
+better lesson than having had a cluster all along.
+
+### Session timezone forced to UTC
+
+**Decision.** `spark.sql.session.timeZone = UTC`.
+
+**Why.** Without it, timestamp parsing and rendering follow the host's timezone. The same
+job then gives different answers on a laptop in Israel and a CI runner in UTC, and daily
+aggregates shift by the offset. This is a silent correctness bug, not a cosmetic one.
+
+**Observed.** A test asserting on a `collect()`-ed datetime passed in UTC and failed
+locally by three hours. Timestamp assertions now render inside Spark via `date_format`,
+which honours the session timezone.
+
+### `spark.sql.shuffle.partitions = 8`
+
+**Decision.** Down from the default 200.
+
+**Why.** 200 shuffle partitions on a 12-core laptop means 200 mostly-empty output files
+per shuffle. The small-files problem is real and Step 10 addresses it properly; starting
+at 8 keeps it manageable meanwhile.
+
+---
+
+## 4. `parse_observations`
+
+### A pure DataFrame transformation
+
+**Decision.** DataFrame in, DataFrame out. No session, no I/O, no Kafka.
+
+**Why.** It is what makes the function testable with fabricated input, and it is why the
+*same function* runs unchanged on a batch DataFrame and a streaming one — verified:
+`parse(topic()).isStreaming == False`, `parse(read_kafka_stream(spark)).isStreaming == True`,
+same 19 columns either way. **The transformation does not know whether it is batch or
+streaming; only the edges do.**
+
+**Cost.** The streaming wrappers around it cannot be unit-tested the same way. That is
+the trade accepted: concentrate the logic where it can be tested, keep the untestable
+part thin enough to verify by running it.
+
+### `parse_ok` keys off `station_id`, not off the struct
+
+**Decision.** `col("obs.station_id").isNotNull()`.
+
+**Why.** `from_json` defaults to PERMISSIVE mode, which — despite the name — returns a
+struct whose every field is null for malformed input, **not** a null struct. So
+`col("obs").isNotNull()` is `true` for complete garbage. `station_id` is present in every
+well-formed message and never optional, so its absence means nothing parsed.
+
+**Rejected.** Keying off `temp_c`: that would also condemn `schema_violation` and
+`unit_drift` records, which parse correctly and are merely incomplete. Those are a
+*contract* problem, not a *parser* problem, and Step 3 routes them differently.
+
+**Cost.** A message that genuinely lacked `station_id` would be misclassified as a parse
+error. Acceptable: `station_id` is the Kafka key as well, so such a message is malformed
+in a deeper sense.
+
+### `dt` derives from `observed_at`, not the Kafka timestamp
+
+**Decision.** `to_date(col("obs.observed_at"))`.
+
+**Why.** `dt` is the bronze partition column, so it decides which files a backfill
+rewrites. A reading taken at 23:50 and received at 00:05 belongs to the *earlier* day.
+Using arrival time would put it in tomorrow's partition, and a backfill of the earlier
+day would silently miss it.
+
+**Caught late.** The test suite could not see this: every fixture had both clocks on the
+same day, so right and wrong answers were indistinguishable. A test now observes at 23:50
+and arrives at 00:05. *A test only has power if its inputs can distinguish the right
+answer from the wrong one.*
+
+### `raw_value` is kept on every row
+
+**Decision.** The original payload is carried into bronze, parsed or not.
+
+**Why.** It makes bronze reprocessable after a parser fix, without going back to Kafka —
+which may have aged the records out. It is also what a DLQ record needs to be replayable.
+A DLQ you cannot replay from is an expensive logging system.
+
+**Cost.** Storage: roughly doubles the row width. Accepted, because the alternative is
+irreversible data loss on a parser bug.
+
+### Nothing is dropped in `parse_observations`
+
+**Decision.** Every input row produces exactly one output row; `parse_ok` is a flag, not a
+filter.
+
+**Why.** It is the arithmetic that makes `count(raw) == count(bronze) + count(dlq)` hold.
+If the transformation silently dropped rows, the invariant could never be checked.
+
+---
+
+## 5. Timestamps
+
+### Millisecond precision on `observed_at`
+
+**Decision.** `isoformat(timespec="milliseconds")`.
+
+**Why.** `(station_id, observed_at)` is the Step 5 de-duplication key. At second
+precision, a station producing faster than once per second emits records with colliding
+keys — not duplicates, but indistinguishable from them. De-duplication would have
+silently deleted them.
+
+**How it was found.** Not by tests — they stepped the clock in 5-minute increments, so
+keys never collided. It surfaced by consuming the real topic and reconciling against the
+producer's ledger: 1,157 apparent duplicate pairs in 2,000 records (115%) against a
+configured rate of 3%. After the fix: 26 pairs in 992 records, exactly matching the
+producer's tally of 52 duplicate records.
+
+**The lesson.** Unit tests and verification catch different things. The suite was green,
+lint was clean, CI was green, and 57% of the data would have been destroyed by a
+downstream step that did not exist yet.
+
+---
+
+## 6. `read_kafka_stream`
+
+### `startingOffsets = earliest`
+
+**Decision.** On a fresh checkpoint, read the topic from the beginning.
+
+**Why.** Bronze's job is to be a faithful record of everything that arrived. `latest`
+would start it with a hole, and nothing would record that the hole existed.
+
+**Rejected.** `latest` — the right default for a live dashboard that only cares about
+now, the wrong one for an archive.
+
+**Note.** This applies *only* when there is no checkpoint. After the first run the
+checkpoint always wins, so this is not "re-read everything on every restart".
+
+### `maxOffsetsPerTrigger = 2000`
+
+**Decision.** Cap each micro-batch at 2,000 records.
+
+**Why.** Without a cap, the first batch after downtime takes the entire backlog at once —
+which is how a streaming job that ran fine for months OOMs on restart and then
+crash-loops. The arithmetic here:
+
+| | |
+|---|---|
+| Drain rate | 2,000 ÷ 5s trigger = **400 rec/s** |
+| Production rate | **20 rec/s** |
+| Net catch-up | 380 rec/s → one hour of downtime recovers in ~3 minutes |
+
+**The failure mode on the other side:** too low a cap (say 50 → 10 rec/s drain against 20
+rec/s production) means the job *never* catches up. Lag grows forever while the job looks
+perfectly healthy — no errors, batches completing on time, just permanently behind.
+
+**Cost.** Nothing in steady state: ~100 records per batch is far below the cap.
+
+### `failOnDataLoss = true`
+
+**Decision.** Crash if Kafka aged out records the job had not reached.
+
+**Why.** Bronze is the source of truth. A silent gap makes every downstream number wrong
+with nothing to indicate it. A loud crash is recoverable; silent corruption is not.
+
+**Cost, and it is a real one.** This also fires when a topic is deleted and recreated —
+offsets reset to 0 while the checkpoint expects a higher offset. The symptom is a
+crash-looping job with a cryptic error. The fix is to delete the checkpoint
+(`rm -rf data/_checkpoints/bronze`), **not** to flip the flag. Flipping it to silence an
+error is how real data loss gets normalised.
+
+---
+
+## 7. Packaging
+
+### One Docker image for every service
+
+**Decision.** Producer, Spark jobs and the API all run `skylake-app:latest` with
+different commands.
+
+**Why.** One Dockerfile, one dependency set, one rebuild. Separate images per script is
+the thing that makes these projects miserable to maintain.
+
+**Cost.** The producer image carries PySpark and a JVM it never uses — ~700MB instead of
+~265MB. Accepted for the operational simplicity.
+
+### Base image pinned to `python:3.10-slim-bookworm`
+
+**Decision.** Pin the Debian release, not just the Python version.
+
+**Why.** Plain `python:3.10-slim` followed its base to trixie, which ships only OpenJDK
+21 — and Spark 3.5 supports Java 8/11/17. The build broke without a single line of the
+project changing. An unpinned base image silently changing your JVM is a nasty class of
+failure.
+
+### Maven jars pre-resolved at image build time
+
+**Decision.** A throwaway SparkSession during `docker build` warms `/root/.ivy2`.
+
+**Why.** `spark.jars.packages` otherwise resolves from Maven on *every* container start —
+slow, and a hard failure when the network is unavailable. Session startup went from ~30s
+to **3.8s**, and the container no longer needs the internet to start.
+
+**Implementation note.** Only `common/spark.py` is copied before this step, not all of
+`src/`, so the layer is invalidated by version changes and not by ordinary edits.
+
+### Kubernetes, MinIO, Great Expectations, Schema Registry, Airflow, Prometheus — all rejected
+
+See the table in [README.md](../README.md). Each is defensible alone; together they would
+bury the four tools this project exists to learn. The guiding rule: **if I cannot explain
+a component on a whiteboard, it does not go in.**
+
+---
+
+## 8. Testing
+
+### Three layers, separated by cost
+
+| Layer | Needs | Runtime | Run by |
+|---|---|---|---|
+| `tests/unit` | nothing | 0.4s | `make test`, every push |
+| `tests/spark` | a JVM | ~15s | `make test-spark` |
+| `tests/e2e` (Step 7) | Kafka + Mongo containers | minutes | `make test-e2e` |
+
+**Why.** Fast tests get run; slow ones get skipped. Keeping the fast layer genuinely fast
+is what keeps it in the edit loop.
+
+### Test fixtures are built with the real chaos injector
+
+**Decision.** Spark test inputs come from `apply_chaos`, not hand-typed JSON.
+
+**Why.** What the tests feed the parser is byte-for-byte what the producer puts on the
+topic. Hand-typed fixtures drift from reality and stop testing anything.
+
+### A reference implementation was written before the tests were published
+
+**Decision.** Each stub was solved privately against its own test suite before being
+handed over as an exercise.
+
+**Why.** It found two bugs in the specification: the PERMISSIVE null-struct behaviour, and
+the `collect()` timezone conversion. Both would have cost hours of debugging a test that
+was itself wrong. **A specification nobody has executed is a hypothesis.**

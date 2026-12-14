@@ -9,9 +9,12 @@ Every design decision here exists to handle one of those cases, and every one of
 a test.
 
 > **Status: Steps 0–1 complete, Step 2 in progress.** Kafka is up, both producers work,
-> the fault injector is tested. The Spark plumbing and its test suite are in place; the
-> streaming job itself is being written against those tests — see
-> [docs/STEP2.md](docs/STEP2.md). Full plan in [docs/DESIGN.md](docs/DESIGN.md).
+> the fault injector is tested, and the Kafka→bronze parser passes 20 tests. The Delta
+> sink is next — see [docs/STEP2.md](docs/STEP2.md).
+>
+> **[docs/DECISIONS.md](docs/DECISIONS.md) is the one to read** — every non-obvious
+> choice, why it was made, what was rejected, and what it costs. Full plan in
+> [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Architecture
 

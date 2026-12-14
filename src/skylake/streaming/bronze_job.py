@@ -144,7 +144,18 @@ def read_kafka_stream(spark: SparkSession, kafka: KafkaConfig | None = None) -> 
       - ``failOnDataLoss``: what *should* happen if Kafka aged out records the job had
         not reached yet? There is a defensible answer either way; pick one on purpose.
     """
-    raise NotImplementedError("Step 2: implement read_kafka_stream")
+
+    kafka = kafka or KafkaConfig.from_env()
+
+    return (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", kafka.bootstrap_servers)
+        .option("subscribe", kafka.topic_raw)
+        .option("startingOffsets", "earliest")
+        .option("maxOffsetsPerTrigger", "2000")
+        .option("failOnDataLoss", "true")
+        .load()
+    )
 
 
 def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str = "5 seconds"):
