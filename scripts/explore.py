@@ -15,8 +15,10 @@ Pre-loaded names:
     every              one record of every kind, including a duplicate pair
     kafka_df(fault)    build your own: kafka_df("late_event"), kafka_df(None), ...
     parse              your parse_observations, as it is on disk right now
+    classify           your classify_rejects
+    to_dlq             your to_dlq_records
     topic()            the REAL Kafka topic as a batch DataFrame (`make peek` only)
-    reload()           re-read bronze_job.py after you edit it, and rebind `parse`
+    reload()           re-read bronze_job.py AND validate.py after an edit, and rebind all three
     F                  pyspark.sql.functions
     OBSERVATION_SCHEMA the target schema
 
@@ -122,18 +124,27 @@ every = all_faults()
 
 
 def reload():
-    """Re-read bronze_job.py from disk and rebind ``parse`` to the new version.
+    """Re-read the streaming modules from disk and rebind the shortcuts.
 
     Python caches imported modules, so editing a file has no effect on a running
     interpreter until you reload it. This keeps the JVM alive across edits, which turns
     a 4-second feedback loop into an instant one.
+
+    Rebinds ``parse``, ``classify`` and ``to_dlq``. Order matters: ``validate`` is
+    reloaded first because ``bronze_job`` imports from it, and a stale import would
+    leave ``bronze_job`` pointing at the previous version.
     """
     import importlib
 
-    from skylake.streaming import bronze_job
+    from skylake.streaming import bronze_job, validate
 
+    importlib.reload(validate)
     importlib.reload(bronze_job)
-    globals()["parse"] = bronze_job.parse_observations
+    globals().update(
+        parse=bronze_job.parse_observations,
+        classify=validate.classify_rejects,
+        to_dlq=validate.to_dlq_records,
+    )
     return bronze_job.parse_observations
 
 
