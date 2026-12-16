@@ -176,19 +176,33 @@ def write_dlq(
 ):
     """Publish quarantined rows to the dead-letter topic.
 
-    YOUR JOB. Filter to the rows ``classify_rejects`` gave a reason, shape them with
-    ``to_dlq_records``, and write to Kafka.
+    Returns the ``StreamingQuery``.
 
-    A Kafka sink is ``.format("kafka")`` with ``kafka.bootstrap.servers`` and ``topic``
-    options, and it reads the ``key`` and ``value`` columns — which is exactly what
-    ``to_dlq_records`` produces.
+    The filter here is the exact complement of ``write_bronze``'s — ``is not null``
+    against ``is null``. Together the two sinks partition every input row, which is what
+    makes ``count(raw) == count(bronze) + count(dlq)`` arithmetic rather than hope.
 
-    **Its own checkpoint**, separate from bronze's. Two independent queries means two
-    independent offset positions: one sink can be restarted, or fall behind, without
-    disturbing the other. Sharing a checkpoint directory between two queries corrupts
-    both — see ``docs/DECISIONS.md`` §6.
+    Takes **its own checkpoint**, separate from bronze's. Two independent queries means
+    two independent offset positions, so one sink can restart or fall behind without
+    disturbing the other. Two queries sharing a checkpoint directory corrupt both.
+
+    No ``outputMode`` or ``partitionBy``: append is the only mode a Kafka sink supports,
+    and partitioning is decided by the message key. ``start()`` takes no argument
+    because the destination is the ``topic`` option rather than a path.
     """
-    raise NotImplementedError("Step 3: implement write_dlq")
+    mode = {"availableNow": True} if trigger == "availableNow" else {"processingTime": trigger}
+
+    kafka = kafka or KafkaConfig.from_env()
+
+    return (
+        to_dlq_records(classified.filter("reject_reason is not null"))
+        .writeStream.format("kafka")
+        .option("kafka.bootstrap.servers", kafka.bootstrap_servers)
+        .option("topic", kafka.topic_dlq)
+        .option("checkpointLocation", checkpoint)
+        .trigger(**mode)
+        .start()
+    )
 
 
 def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None:
@@ -198,23 +212,39 @@ def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None
     ``classify_rejects``; this only names the locations and joins the pieces up.
 
     Two queries fan out from one classified stream — bronze to Delta, rejects to Kafka —
-    each with its own checkpoint. ``awaitAnyTermination`` blocks until either stops, so
-    a crash in one sink does not leave the process alive pretending to be healthy.
+    each with its own checkpoint.
+
+    How to wait depends on the trigger, and getting it wrong loses data:
+
+    ``processingTime`` — the queries never end, so ``awaitAnyTermination`` is right. If
+    either sink dies the call returns and the process exits, rather than staying alive
+    while only half the pipeline works. A half-dead job that still passes a health check
+    is worse than a dead one.
+
+    ``availableNow`` — both queries finish on their own, and ``awaitAnyTermination``
+    returns the moment the *first* one does. The process would then exit and kill the
+    other mid-flight. Each query has to be awaited individually.
     """
     spark = spark_common.build_session("skylake-bronze")
     classified = classify_rejects(parse_observations(read_kafka_stream(spark, kafka)))
 
-    write_bronze(
-        classified,
-        checkpoint=spark_common.checkpoint_path("bronze"),
-        path=spark_common.bronze_path(),
-        trigger=trigger,
-    )
-    write_dlq(
-        classified,
-        checkpoint=spark_common.checkpoint_path("dlq"),
-        kafka=kafka,
-        trigger=trigger,
-    )
+    queries = [
+        write_bronze(
+            classified,
+            checkpoint=spark_common.checkpoint_path("bronze"),
+            path=spark_common.bronze_path(),
+            trigger=trigger,
+        ),
+        write_dlq(
+            classified,
+            checkpoint=spark_common.checkpoint_path("dlq"),
+            kafka=kafka,
+            trigger=trigger,
+        ),
+    ]
 
-    spark.streams.awaitAnyTermination()
+    if trigger == "availableNow":
+        for query in queries:
+            query.awaitTermination()
+    else:
+        spark.streams.awaitAnyTermination()

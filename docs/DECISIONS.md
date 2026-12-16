@@ -441,6 +441,51 @@ then a `groupBy` totalling 1601) and reading bronze (three actions, three differ
 totals). Worth stating plainly: **in Spark, two actions over a live source are two
 different questions.** Any check that compares numbers must gather them in one action.
 
+### The invariant check rebuilds the image first
+
+**Decision.** `verify_invariant.sh` runs `docker compose build` before anything else.
+
+**Why.** Its first run silently exercised an image built before `classify_rejects`
+existed. It reported 975 bronze rows and 0 DLQ records, and FAILED — a plausible,
+confident, completely meaningless answer that had nothing to do with the code on disk.
+The numbers even looked explicable (975 = 991 − 17 parse errors), which is what made it
+convincing.
+
+**A verification script that can test a stale build is worse than no script**, because
+it produces wrong answers with the same authority as right ones. Thirty seconds of
+rebuild is the price of the result meaning something.
+
+### Waiting on two queries depends on the trigger
+
+**Decision.** `run()` branches: `awaitAnyTermination` for `processingTime`, and
+`awaitTermination` on each query for `availableNow`.
+
+**Why.** They are opposite requirements.
+
+A `processingTime` query never ends, so `awaitAnyTermination` is right: if either sink
+dies, the call returns and the process exits. A half-dead job that still answers a
+health check while only writing half its data is worse than a dead one.
+
+An `availableNow` query *does* end, and `awaitAnyTermination` returns the moment the
+**first** one does — the process would exit and kill the other mid-flight. Since the
+DLQ handles ~4% of the volume, it finishes last and would be the one truncated, which
+breaks the invariant in exactly the direction that looks like data loss.
+
+**Cost.** A branch in what should be a one-line wait. Unavoidable: the two triggers
+genuinely need different semantics.
+
+### Deleting the data directory from inside a container
+
+**Decision.** The clean-slate step runs `rm -rf` in a container, not on the host.
+
+**Why.** The app container runs as root, so everything it writes into the `./data` bind
+mount is root-owned and a host-side `rm -rf` fails with `Permission denied` across most
+of the tree.
+
+**Rejected.** Running the container as the host UID (`user: "${UID}:${GID}"`). Tidier
+in principle, but it makes `$HOME` unwritable inside the image and breaks the
+root-installed site-packages. Not worth it to save one `docker compose run`.
+
 ### Verifying on `(kafka_partition, kafka_offset)`, not the business key
 
 **Decision.** The duplicate check keys on Kafka coordinates.

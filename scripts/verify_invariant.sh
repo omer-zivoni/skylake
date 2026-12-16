@@ -34,12 +34,30 @@ recreate_topic() {
     --create --topic "$name" --partitions "$partitions" --replication-factor 1 >/dev/null
 }
 
+say "rebuilding the image"
+# Non-negotiable, and the reason is a real failure this script already had: the first
+# run of it silently exercised an image built before classify_rejects existed. It
+# reported 975 bronze rows and 0 DLQ records -- a plausible-looking FAIL that had
+# nothing to do with the code on disk. A verification script that can test a stale
+# build is worse than no script, because it produces confident wrong answers.
+docker compose build spark-job >/dev/null
+echo "    skylake-app rebuilt from the current source"
+
 say "clean slate"
 docker compose stop producer spark-job >/dev/null 2>&1 || true
 docker compose up -d kafka >/dev/null
-# The streaming checkpoint must go too. It records which offsets were already consumed,
-# and the topics below are about to be recreated with offsets starting from zero again.
-rm -rf data/bronze data/_checkpoints
+# Deleted from INSIDE a container, not from the host.
+#
+# The app container runs as root, so every file it writes into the ./data bind mount is
+# owned by root. A plain `rm -rf data/...` on the host fails with Permission denied on
+# most of the tree. Doing it in a container means the deleting user is the same one that
+# created the files. (The alternative -- running the container as the host UID -- is
+# tidier but pulls in HOME and site-packages ownership problems.)
+#
+# The streaming checkpoints must go too: they record which offsets were already
+# consumed, and the topics below are about to be recreated with offsets back at zero.
+docker compose run --rm --entrypoint sh spark-job \
+  -c 'rm -rf /app/data/bronze /app/data/_checkpoints' >/dev/null
 recreate_topic weather.obs.raw 6
 recreate_topic weather.obs.dlq 3
 echo "    topics recreated, data/ and checkpoints removed"
