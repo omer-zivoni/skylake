@@ -34,6 +34,7 @@ from __future__ import annotations
 from functools import reduce
 
 from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
 
 #: Written into the DLQ envelope. Used to group and alert, so the names are a contract:
 #: changing one breaks every dashboard and alert built on the topic.
@@ -77,7 +78,6 @@ def classify_rejects(parsed: DataFrame) -> DataFrame:
       - ``reduce`` over REQUIRED_FIELDS with ``|`` builds the "any required field is
         null" condition without naming them three times.
     """
-    from pyspark.sql import functions as F
 
     missing_required = reduce(
         lambda a, b: a | b,
@@ -117,4 +117,17 @@ def to_dlq_records(rejected: DataFrame) -> DataFrame:
       - ``current_timestamp()`` for ``failed_at``.
       - ``.alias(...)`` inside ``struct`` names the JSON fields.
     """
-    raise NotImplementedError("Step 3: implement to_dlq_records")
+    return rejected.select(
+        F.col("raw_key").alias("key"),
+        F.to_json(
+            F.struct(
+                F.col("reject_reason").alias("reason"),
+                F.current_timestamp().alias("failed_at"),
+                F.col("kafka_topic").alias("source_topic"),
+                F.col("kafka_partition").alias("source_partition"),
+                F.col("kafka_offset").alias("source_offset"),
+                F.col("raw_key"),
+                F.col("raw_value"),
+            )
+        ).alias("value"),
+    )
