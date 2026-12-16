@@ -74,6 +74,7 @@ credentials. Spark runs in **local mode inside the app container** until Step 8.
 | Tests | pytest, chispa, **testcontainers** | unit / integration / e2e separation |
 | Data quality | your own `quality/` module (~80 lines) | you can explain every check; swap in Great Expectations later if you want |
 | Query layer | **DuckDB** | the right tool for single-machine analysis; reads the lake's Parquet directly, no JVM |
+| SQL transforms | **dbt** (dbt-duckdb) | `ref()` DAGs, materializations, declarative tests, lineage docs — the gold layer built a second way, for comparison |
 | Serving | FastAPI + Streamlit | a visible, demoable front door |
 | CI | GitHub Actions | the whole suite on every push |
 
@@ -246,6 +247,48 @@ in front of you. That refactor-with-a-safety-net story is itself worth telling.
 **Done when:** you can add a new gold metric without touching any ingestion code, and the
 layer-boundary test fails if you shortcut to bronze.
 
+### Step 11 — The same gold table, built twice: Spark and dbt (1 day)
+Build a small `dbt-duckdb` project that produces **the identical gold table** from silver, in SQL,
+alongside the PySpark version from Step 5. Not instead of — *beside*.
+
+```
+dbt/
+├── models/
+│   ├── sources.yml                      # silver, as Parquet on disk
+│   ├── silver_observations.sql
+│   └── gold_daily_station_metrics.sql   # ~20 lines of SELECT
+├── tests/
+└── dbt_project.yml
+```
+
+**The deliverable is the comparison, not the table.** A test asserts that the dbt gold and the
+Spark gold agree row-for-row — same keys, same values, zero difference. Two engines, two
+paradigms, provably identical output. That test is the whole point of the step.
+
+**Learn:** `ref()` and the dependency DAG, materializations (`table` / `view` / `incremental`),
+declarative tests (`unique`, `not_null`, `accepted_values`, `relationships`), and
+`dbt docs generate` for lineage. DuckDB from Step 8 is the engine, so there is nothing new to
+install beyond dbt itself.
+
+**Why it earns a step.** dbt appears in more data-engineering job ads than Delta, and arguably
+than Spark for analytics-engineering roles. More importantly it gives you a real answer to a
+question that *will* be asked:
+
+> *"The same aggregate, built both ways. Spark when the transformation needs code — the streaming
+> parse, the fault handling, the window logic. dbt when it is declarative SQL over tables that
+> already exist: the gold layer is twenty lines, and dbt gives me lineage, tests and docs for free.
+> I would reach for dbt at a company with a warehouse, and Spark for anything not expressible as
+> SQL."*
+
+**Worth knowing, not using:** SQLMesh is the serious dbt competitor — column-level lineage, better
+incremental semantics, virtual data environments. Technically stronger in several respects, far
+smaller market share. Mentioning it is a good signal; betting a portfolio on it is not.
+
+**Done when:** `make dbt-run && make dbt-test` is green, the equivalence test passes, and
+`dbt docs generate` renders the lineage graph.
+
+**Then revisit Step 9** — the write-up should be the last thing you touch, not the ninth.
+
 ---
 
 ## 7. PyCharm setup
@@ -306,6 +349,8 @@ skylake/
 
 ## 11. Schedule
 
-~13–16 focused days; at a weekend pace, **6–8 weeks**. Steps 0–4 alone already make a respectable
-project — if time runs out, stop there and say so in the README rather than leaving half-built
-steps in the repo.
+~15–18 focused days; at a weekend pace, **7–9 weeks**. Steps 0–2 are done.
+
+Steps 0–4 alone already make a respectable project — if time runs out, stop there and say so in
+the README rather than leaving half-built steps in the repo. Everything from Step 5 onward is
+depth, not completeness.
