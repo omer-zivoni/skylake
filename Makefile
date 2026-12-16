@@ -86,12 +86,16 @@ dlq:  ## Show what is sitting in the dead-letter topic
 		--from-beginning --max-messages 5 --timeout-ms 10000 || true
 
 lint:  ## Check formatting and lint rules
-	$(VENV)/bin/ruff check src tests
-	$(VENV)/bin/ruff format --check src tests
+	$(VENV)/bin/ruff check src tests scripts
+	$(VENV)/bin/ruff format --check src tests scripts
 
+# Formatter first, linter second. `ruff check --fix` cannot fix line length -- only the
+# formatter reflows lines -- but it exits non-zero when anything is left unfixed, which
+# aborted the recipe before the formatter ever ran. Reversing the order means long lines
+# get reflowed first, and whatever the linter then reports is genuinely manual.
 format:  ## Apply formatting and auto-fixes
-	$(VENV)/bin/ruff check --fix src tests
-	$(VENV)/bin/ruff format src tests
+	$(VENV)/bin/ruff format src tests scripts
+	$(VENV)/bin/ruff check --fix src tests scripts
 
 build:  ## Build the application image
 	docker compose build

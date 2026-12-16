@@ -31,6 +31,8 @@ acts on, so it is worth detecting separately.
 
 from __future__ import annotations
 
+from functools import reduce
+
 from pyspark.sql import DataFrame
 
 #: Written into the DLQ envelope. Used to group and alert, so the names are a contract:
@@ -75,7 +77,20 @@ def classify_rejects(parsed: DataFrame) -> DataFrame:
       - ``reduce`` over REQUIRED_FIELDS with ``|`` builds the "any required field is
         null" condition without naming them three times.
     """
-    raise NotImplementedError("Step 3: implement classify_rejects")
+    from pyspark.sql import functions as F
+
+    missing_required = reduce(
+        lambda a, b: a | b,
+        (F.col(f).isNull() for f in REQUIRED_FIELDS),
+    )
+
+    return parsed.withColumn(
+        "reject_reason",
+        F.when(~F.col("parse_ok"), PARSE_ERROR)
+        .when(F.col("temp_c").isNull() & F.col("raw_value").contains("temp_f"), UNIT_DRIFT)
+        .when(missing_required, SCHEMA_VIOLATION)
+        .otherwise(F.lit(None).cast("string")),
+    )
 
 
 def to_dlq_records(rejected: DataFrame) -> DataFrame:
