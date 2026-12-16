@@ -77,6 +77,14 @@ bronze:  ## Show what has landed in the bronze table
 verify-restart:  ## Kill the streaming job mid-batch, restart it, prove nothing was lost
 	bash scripts/verify_restart.sh
 
+invariant:  ## Clean run, then prove count(raw) == count(bronze) + count(dlq)
+	bash scripts/verify_invariant.sh
+
+dlq:  ## Show what is sitting in the dead-letter topic
+	docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+		--bootstrap-server kafka:9092 --topic weather.obs.dlq \
+		--from-beginning --max-messages 5 --timeout-ms 10000 || true
+
 lint:  ## Check formatting and lint rules
 	$(VENV)/bin/ruff check src tests
 	$(VENV)/bin/ruff format --check src tests

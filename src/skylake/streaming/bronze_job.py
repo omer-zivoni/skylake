@@ -20,6 +20,7 @@ from pyspark.sql.functions import col, from_json, to_date
 from skylake.common import spark as spark_common
 from skylake.common.config import KafkaConfig
 from skylake.streaming.schema import OBSERVATION_SCHEMA
+from skylake.streaming.validate import classify_rejects, to_dlq_records  # noqa: F401
 
 
 def parse_observations(raw: DataFrame) -> DataFrame:
@@ -146,19 +147,17 @@ def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str 
     ``trigger`` is either a processing-time interval like ``"5 seconds"`` or the literal
     ``"availableNow"``, which drains whatever is currently in the topic and then stops.
 
-    .. warning::
-       Rows with ``parse_ok = false`` are dropped here, silently. That is temporary and
-       deliberate: it is the exact failure mode this project argues against, left in
-       place for one step so Step 3's dead-letter queue has something concrete to fix.
-       Roughly 2% of input is destroyed with no error and no record of it. See
-       ``docs/DECISIONS.md`` §6.
+    Expects a ``reject_reason`` column from ``classify_rejects``: rows with a reason are
+    quarantined by ``write_dlq`` instead, so this writes only the complement. Between
+    them the two sinks account for every input row.
     """
     # Two different keyword arguments, not two values of one. availableNow is what makes
     # the job testable -- a processingTime query never terminates. See DECISIONS §6.
     mode = {"availableNow": True} if trigger == "availableNow" else {"processingTime": trigger}
 
     return (
-        parsed.filter("parse_ok")
+        parsed.filter("reject_reason is null")
+        .drop("reject_reason")
         .writeStream.format("delta")
         .outputMode("append")
         .partitionBy("dt")
@@ -168,20 +167,54 @@ def write_bronze(parsed: DataFrame, *, checkpoint: str, path: str, trigger: str 
     )
 
 
-def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None:
-    """Entry point for ``skylake stream-bronze``: read, parse, write, block.
+def write_dlq(
+    classified: DataFrame,
+    *,
+    checkpoint: str,
+    kafka: KafkaConfig | None = None,
+    trigger: str = "5 seconds",
+):
+    """Publish quarantined rows to the dead-letter topic.
 
-    Deliberately thin. All of the logic is in ``parse_observations``; this only names
-    the locations and joins the three pieces together.
+    YOUR JOB. Filter to the rows ``classify_rejects`` gave a reason, shape them with
+    ``to_dlq_records``, and write to Kafka.
+
+    A Kafka sink is ``.format("kafka")`` with ``kafka.bootstrap.servers`` and ``topic``
+    options, and it reads the ``key`` and ``value`` columns — which is exactly what
+    ``to_dlq_records`` produces.
+
+    **Its own checkpoint**, separate from bronze's. Two independent queries means two
+    independent offset positions: one sink can be restarted, or fall behind, without
+    disturbing the other. Sharing a checkpoint directory between two queries corrupts
+    both — see ``docs/DECISIONS.md`` §6.
+    """
+    raise NotImplementedError("Step 3: implement write_dlq")
+
+
+def run(*, trigger: str = "5 seconds", kafka: KafkaConfig | None = None) -> None:
+    """Entry point for ``skylake stream-bronze``: read, parse, classify, write, block.
+
+    Deliberately thin. All of the logic is in ``parse_observations`` and
+    ``classify_rejects``; this only names the locations and joins the pieces up.
+
+    Two queries fan out from one classified stream — bronze to Delta, rejects to Kafka —
+    each with its own checkpoint. ``awaitAnyTermination`` blocks until either stops, so
+    a crash in one sink does not leave the process alive pretending to be healthy.
     """
     spark = spark_common.build_session("skylake-bronze")
-    stream = read_kafka_stream(spark, kafka)
+    classified = classify_rejects(parse_observations(read_kafka_stream(spark, kafka)))
 
-    query = write_bronze(
-        parse_observations(stream),
+    write_bronze(
+        classified,
         checkpoint=spark_common.checkpoint_path("bronze"),
         path=spark_common.bronze_path(),
         trigger=trigger,
     )
+    write_dlq(
+        classified,
+        checkpoint=spark_common.checkpoint_path("dlq"),
+        kafka=kafka,
+        trigger=trigger,
+    )
 
-    query.awaitTermination()
+    spark.streams.awaitAnyTermination()

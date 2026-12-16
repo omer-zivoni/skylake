@@ -1,0 +1,105 @@
+"""Deciding which records bronze can hold, and which must be quarantined.
+
+The line this module draws:
+
+    Bronze is a faithful record of everything that *could be represented*. It does not
+    judge whether a value is sensible — 999 °C is physically impossible and perfectly
+    storable, and removing it here would make bronze a curated view rather than an
+    archive. Silver and the Step 6 quality gates are where judgement happens.
+
+    The DLQ is for records bronze *cannot* represent: the payload did not parse, or a
+    field bronze is keyed on is missing. There is no row to write.
+
+So the test is not "is this record good?" but "can bronze hold it at all?".
+
+Which gives:
+
+    parse_error       malformed JSON, nothing extracted          -> DLQ
+    schema_violation  parsed, but a required field is missing    -> DLQ
+    unit_drift        temp_f sent instead of temp_c              -> DLQ
+    out_of_range      temp_c = 999, storable and wrong           -> bronze, flagged later
+    duplicate         a second identical message                 -> bronze, deduped in silver
+    late_event        observed 45 minutes ago                    -> bronze, dropped by the watermark
+
+``unit_drift`` is the interesting one. Structurally it looks identical to a missing
+``temp_c`` — ``from_json`` ignores ``temp_f`` because it is not in the schema, so the
+field simply comes back null. Reporting it as ``schema_violation`` would be true but
+useless: "a field is missing" sends you looking for a dropped field, when the actual
+cause is a producer emitting Fahrenheit. The reason you record is the reason someone
+acts on, so it is worth detecting separately.
+"""
+
+from __future__ import annotations
+
+from pyspark.sql import DataFrame
+
+#: Written into the DLQ envelope. Used to group and alert, so the names are a contract:
+#: changing one breaks every dashboard and alert built on the topic.
+PARSE_ERROR = "parse_error"
+SCHEMA_VIOLATION = "schema_violation"
+UNIT_DRIFT = "unit_drift"
+
+REJECT_REASONS = (PARSE_ERROR, SCHEMA_VIOLATION, UNIT_DRIFT)
+
+#: Absent from a parsed payload, bronze has nothing usable to store. ``station_id`` and
+#: ``observed_at`` are the de-duplication key and the partition source; ``temp_c`` is the
+#: measurement the table exists for.
+REQUIRED_FIELDS = ("station_id", "observed_at", "temp_c")
+
+
+def classify_rejects(parsed: DataFrame) -> DataFrame:
+    """Add a ``reject_reason`` column: null to keep, otherwise why it is quarantined.
+
+    INPUT — the output of ``parse_observations``: the 19 bronze columns.
+
+    OUTPUT — the same columns plus ``reject_reason STRING``.
+
+    Rows are never dropped here. A reason is attached and the routing happens later, so
+    that ``count(in) == count(kept) + count(rejected)`` is arithmetic rather than hope.
+
+    The checks are ordered, and the order is load-bearing — a malformed payload has every
+    field null, so it would also match the missing-field test:
+
+        1. ``parse_ok`` is false                      -> PARSE_ERROR
+        2. ``temp_c`` null and ``temp_f`` in the raw  -> UNIT_DRIFT
+        3. any of REQUIRED_FIELDS is null             -> SCHEMA_VIOLATION
+        4. otherwise                                  -> null (keep)
+
+    Hints:
+      - ``when(cond, value).when(cond, value).otherwise(value)`` chains in order and
+        stops at the first match, which is exactly the semantics above.
+      - ``col("raw_value").contains("temp_f")`` spots the Fahrenheit payload. Crude —
+        a substring match on JSON — but honest about what it is, and the alternative is
+        reparsing the payload a second time to find a field you deliberately excluded
+        from the schema.
+      - ``reduce`` over REQUIRED_FIELDS with ``|`` builds the "any required field is
+        null" condition without naming them three times.
+    """
+    raise NotImplementedError("Step 3: implement classify_rejects")
+
+
+def to_dlq_records(rejected: DataFrame) -> DataFrame:
+    """Shape quarantined rows into Kafka messages.
+
+    OUTPUT — exactly two columns, because that is what the Kafka sink accepts:
+
+        key    STRING    the original message key, so a replay lands on the same partition
+        value  STRING    a JSON envelope
+
+    The envelope, and why each field is in it:
+
+        reason            machine-readable category -- what you group and alert on
+        failed_at         when the pipeline rejected it (processing time)
+        source_topic      }
+        source_partition  } the coordinates. With these you can read the neighbouring
+        source_offset     } messages and tell one bad record from a bad partition.
+        raw_key           which station, even when the payload is unreadable
+        raw_value         the original bytes. Without this the DLQ is a logging system
+                          rather than a recovery system.
+
+    Hints:
+      - ``to_json(struct(...))`` builds the envelope in one expression.
+      - ``current_timestamp()`` for ``failed_at``.
+      - ``.alias(...)`` inside ``struct`` names the JSON fields.
+    """
+    raise NotImplementedError("Step 3: implement to_dlq_records")
