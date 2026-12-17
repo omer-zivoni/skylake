@@ -67,7 +67,18 @@ def latest_per_station(batch: DataFrame) -> DataFrame:
         ``row_number() == 1`` is the readable way to say "the newest per group".
       - A window function needs ``from pyspark.sql.window import Window``.
     """
-    raise NotImplementedError("Step 4: implement latest_per_station")
+
+    from pyspark.sql.functions import desc, row_number
+    from pyspark.sql.window import Window
+
+    window_s_i = Window.partitionBy("station_id").orderBy(desc("observed_at"))
+
+    batch = batch.withColumn("rn", row_number().over(window_s_i))
+    batch = batch.filter("rn = 1")
+
+    return batch.select(
+        "station_id", "observed_at", "temp_c", "humidity_pct", "wind_speed_ms", "pressure_hpa"
+    )
 
 
 def five_minute_metrics(observations: DataFrame) -> DataFrame:
