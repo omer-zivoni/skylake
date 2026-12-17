@@ -80,6 +80,21 @@ verify-restart:  ## Kill the streaming job mid-batch, restart it, prove nothing 
 invariant:  ## Clean run, then prove count(raw) == count(bronze) + count(dlq)
 	bash scripts/verify_invariant.sh
 
+serving:  ## Run the Kafka -> MongoDB serving job
+	docker compose up -d spark-serving
+	docker compose logs -f spark-serving
+
+mongo:  ## Open a mongosh shell on the skylake database
+	docker compose exec mongo mongosh skylake
+
+latest:  ## Show the current reading for every station
+	docker compose exec -T mongo mongosh skylake --quiet --eval \
+		'db.obs_latest.find().sort({_id:1}).forEach(d => print(d._id, d.observed_at.toISOString(), d.temp_c + " C"))'
+
+metrics:  ## Show the most recent 5-minute windows
+	docker compose exec -T mongo mongosh skylake --quiet --eval \
+		'db.metrics_5min.find().sort({window_start:-1}).limit(10).forEach(d => print(d.station_id, d.window_start.toISOString(), "avg", d.avg_temp_c.toFixed(1), "n=" + d.reading_count))'
+
 dlq:  ## Show what is sitting in the dead-letter topic
 	docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
 		--bootstrap-server kafka:9092 --topic weather.obs.dlq \

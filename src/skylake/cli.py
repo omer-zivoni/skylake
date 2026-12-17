@@ -40,6 +40,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="processing-time interval, or 'availableNow' to drain the topic and stop",
     )
 
+    serve = sub.add_parser(
+        "stream-serving", help="Kafka -> MongoDB (latest reading + 5-minute windows)"
+    )
+    serve.add_argument("--trigger", default="5 seconds")
+
     return parser
 
 
@@ -68,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
         from skylake.streaming import bronze_job
 
         bronze_job.run(trigger=args.trigger)
+        return 0
+
+    if args.command == "stream-serving":
+        from skylake.streaming import serving
+
+        serving.run(trigger=args.trigger)
         return 0
 
     raise AssertionError(f"unhandled command: {args.command}")

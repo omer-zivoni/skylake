@@ -81,6 +81,21 @@ services:
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
       DYNAMIC_CONFIG_ENABLED: "true"
 
+  mongo:
+    image: mongo:7.0
+    container_name: skylake-mongo
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: skylake
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   # --- application ----------------------------------------------------------------
   # One image, many commands. `docker compose run --rm producer ...` overrides the
   # command for one-off runs.
@@ -122,5 +137,30 @@ services:
     command: ["stream-bronze"]
     restart: on-failure
 
+  # Step 4. A separate process from spark-job on purpose: the serving layer can be
+  # restarted or fall behind without putting the archive at risk. Mongo is a view that
+  # can always be rebuilt from bronze; bronze is the thing that must never miss a record.
+  spark-serving:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: skylake-app:latest
+    container_name: skylake-spark-serving
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      mongo:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MONGO_URI: mongodb://mongo:27017
+      SKYLAKE_DATA_DIR: /app/data
+      SPARK_LOG_LEVEL: WARN
+    volumes:
+      - ./data:/app/data
+    command: ["stream-serving"]
+    restart: on-failure
+
 volumes:
   kafka-data:
+  mongo-data:

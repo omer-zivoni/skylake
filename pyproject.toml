@@ -6,6 +6,7 @@ requires-python = ">=3.10,<3.11"
 dependencies = [
     "confluent-kafka>=2.6,<3",
     "requests>=2.32,<3",
+    "pymongo>=4.10,<5",
 ]
 
 [project.optional-dependencies]
