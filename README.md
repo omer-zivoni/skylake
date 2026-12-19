@@ -8,11 +8,16 @@ data is **wrong** — malformed, duplicated, 45 minutes late, or quietly in the 
 Every design decision here exists to handle one of those cases, and every one of them has
 a test.
 
-> **Status: Steps 0–2 complete.** Kafka → Spark Structured Streaming → bronze Delta runs
-> end to end: ~90,000 rows landed, partitioned by observation date. Verified exactly-once
-> by `kill -9`ing the job mid-batch and asserting that the row count equals the number of
-> distinct `(kafka_partition, kafka_offset)` pairs. Step 3 adds the dead-letter queue —
-> bronze currently drops unparseable records silently, on purpose.
+> **Status: Steps 0–4 complete, Step 5 in progress.** Kafka → Spark → {bronze Delta,
+> DLQ, MongoDB} runs end to end, with 92 tests and three verification scripts:
+>
+> - `make verify-restart` — `kill -9` the job mid-batch; row count still equals the
+>   number of distinct `(kafka_partition, kafka_offset)` pairs.
+> - `make invariant` — from a clean slate, `count(raw) == count(bronze) + count(dlq)`.
+>   Last run: 991 = 947 + 44, every reject reason matching the producer's own ledger.
+> - `make latest` / `make metrics` — live documents in Mongo.
+>
+> Step 5 adds the batch layer: silver, gold, and an idempotent per-day backfill.
 >
 > **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
 > its columns and its layer contract.
@@ -77,11 +82,11 @@ src/skylake/
   cli.py            # one entry point; each service is a subcommand
   common/           # config, the Observation record contract
   ingest/           # simulator, Open-Meteo client, chaos, Kafka producer
-  streaming/        # (Step 2) Structured Streaming jobs
+  streaming/        # bronze job, validation + DLQ, Mongo serving layer
   batch/            # (Step 5) silver + gold + backfill
   quality/          # (Step 6) data-quality checks as a publication gate
 tests/unit/         # pure functions, seeded and deterministic
-tests/integration/  # (Step 4) testcontainers: Kafka, Mongo
+tests/spark/        # local-JVM tests of the DataFrame transformations
 tests/e2e/          # (Step 7) full pipeline + stream-vs-batch reconciliation
 ```
 
