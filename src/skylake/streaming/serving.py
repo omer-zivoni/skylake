@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from pymongo import UpdateOne
 from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
 
 from skylake.common.mongo import (
     DATABASE,
@@ -68,12 +70,9 @@ def latest_per_station(batch: DataFrame) -> DataFrame:
       - A window function needs ``from pyspark.sql.window import Window``.
     """
 
-    from pyspark.sql.functions import desc, row_number
-    from pyspark.sql.window import Window
+    window_s_i = Window.partitionBy("station_id").orderBy(F.desc("observed_at"))
 
-    window_s_i = Window.partitionBy("station_id").orderBy(desc("observed_at"))
-
-    batch = batch.withColumn("rn", row_number().over(window_s_i))
+    batch = batch.withColumn("rn", F.row_number().over(window_s_i))
     batch = batch.filter("rn = 1")
 
     return batch.select(
@@ -115,7 +114,28 @@ def five_minute_metrics(observations: DataFrame) -> DataFrame:
       - ``F.avg``, ``F.min``, ``F.max``, ``F.count`` inside ``.agg(...)``, each aliased.
       - ``F.col("window.start").alias("window_start")`` to flatten.
     """
-    raise NotImplementedError("Step 4: implement five_minute_metrics")
+
+    return (
+        observations.withWatermark("observed_at", WATERMARK)
+        .groupBy(F.window("observed_at", WINDOW), "station_id")
+        .agg(
+            F.avg("temp_c").alias("avg_temp_c"),
+            F.min("temp_c").alias("min_temp_c"),
+            F.max("temp_c").alias("max_temp_c"),
+            F.max("wind_speed_ms").alias("max_wind_ms"),
+            F.count("*").alias("reading_count"),
+        )
+        .select(
+            "station_id",
+            F.col("window.start").alias("window_start"),
+            F.col("window.end").alias("window_end"),
+            "avg_temp_c",
+            "min_temp_c",
+            "max_temp_c",
+            "max_wind_ms",
+            "reading_count",
+        )
+    )
 
 
 def latest_operations(rows: list[dict]) -> list[UpdateOne]:
