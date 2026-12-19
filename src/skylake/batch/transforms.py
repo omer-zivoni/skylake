@@ -21,7 +21,8 @@ Every function here is DataFrame in, DataFrame out. No I/O, no session, no dates
 from __future__ import annotations
 
 from pyspark.sql import DataFrame
-from pyspark.sql import window as Window
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
 
 #: Physically possible ranges for a terrestrial weather station. Anything outside is a
 #: broken sensor, not weather. Deliberately wide: the job is to catch nonsense like
@@ -61,10 +62,14 @@ def deduplicate(bronze: DataFrame) -> DataFrame:
         about which row survives. Avoid it here, and be able to say why.
     """
     return (
-        bronze.addColumn(Window.partitionBy("station_id", "observed_at").orderBy("kafka_offset"))
-        .alias("rn")
+        bronze.withColumn(
+            "rn",
+            F.row_number().over(
+                Window.partitionBy("station_id", "observed_at").orderBy("kafka_offset")
+            ),
+        )
         .filter("rn = 1")
-        .dropColumn("rn")
+        .drop("rn")
     )
 
 
