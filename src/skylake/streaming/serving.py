@@ -155,7 +155,23 @@ def latest_operations(rows: list[dict]) -> list[UpdateOne]:
 
     See ``metrics_operations`` below for the shape of an ``UpdateOne``.
     """
-    raise NotImplementedError("Step 4: implement latest_operations")
+    return [
+        UpdateOne(
+            {"_id": row["station_id"], "observed_at": {"$lt": row["observed_at"]}},
+            {
+                "$set": {
+                    "station_id": row["station_id"],
+                    "observed_at": row["observed_at"],
+                    "temp_c": row["temp_c"],
+                    "humidity_pct": row["humidity_pct"],
+                    "wind_speed_ms": row["wind_speed_ms"],
+                    "pressure_hpa": row["pressure_hpa"],
+                }
+            },
+            upsert=True,
+        )
+        for row in rows
+    ]
 
 
 def metrics_operations(rows: list[dict]) -> list[UpdateOne]:
