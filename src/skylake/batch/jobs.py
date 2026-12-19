@@ -1,0 +1,151 @@
+"""Orchestration for the batch layer: read one day, rebuild it, write it back.
+
+Everything here is about **one date at a time**, and about being safe to re-run. The
+transformations live in ``transforms.py``; this module only decides what to read, where
+to write, and how to make the write idempotent.
+
+Why a batch layer at all, when the speed layer already produces numbers? Because the
+speed layer is honest about being approximate. Its 10-minute watermark drops the
+45-minute-late records, and it averages the 999 °C readings bronze faithfully kept. This
+job reads bronze — where every record landed regardless of lateness — excludes the
+invalid ones deliberately, and reports how many it excluded. The stream is fast, the
+batch is correct, and the batch wins.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+
+from skylake.batch.transforms import daily_metrics, deduplicate, flag_quality
+from skylake.common import spark as spark_common
+from skylake.common.mongo import DATABASE, mongo_client
+from skylake.ingest.stations import STATIONS
+
+METRICS_DAILY = "metrics_daily"
+
+
+def station_dim(spark: SparkSession) -> DataFrame:
+    """The station dimension, from the hardcoded tuple in ``ingest.stations``.
+
+    Eight rows. Spark will broadcast it automatically — a table this small is copied to
+    every executor rather than shuffled, which turns the join into a hash lookup with no
+    network traffic. The thing to recognise is *when* that applies: a dimension small
+    enough to fit in memory on one machine. Join two large tables and you get a shuffle,
+    which is where Spark jobs usually go slow.
+
+    In Step 10 this grows slowly-changing-dimension history, at which point it stops
+    being a constant and becomes a Delta table in its own right.
+    """
+    return spark.createDataFrame(
+        [(s.station_id, s.name, s.lat, s.lon, s.elevation_m) for s in STATIONS],
+        "station_id STRING, station_name STRING, lat DOUBLE, lon DOUBLE, elevation_m DOUBLE",
+    )
+
+
+def _write_day(df: DataFrame, path: str, day: date) -> None:
+    """Overwrite exactly one ``dt`` partition, atomically.
+
+    ``replaceWhere`` is what makes a backfill safe. It tells Delta "replace the rows
+    matching this predicate and leave everything else alone", committed as a single
+    transaction. Re-running a day is therefore idempotent: same input, same output, no
+    duplicates, and no window during which the day is missing.
+
+    The alternatives are both worse. ``mode("overwrite")`` without a predicate destroys
+    the whole table to fix one day. Deleting the directory and rewriting leaves readers
+    seeing a day that does not exist, and is not atomic — a crash halfway through loses
+    the data outright.
+
+    Delta also *verifies* the predicate: if any row in ``df`` falls outside ``dt = day``
+    the write fails rather than silently scattering rows into other partitions. That
+    check has caught a wrong filter more than once.
+    """
+    (
+        df.write.format("delta")
+        .mode("overwrite")
+        .option("replaceWhere", f"dt = '{day.isoformat()}'")
+        .partitionBy("dt")
+        .save(path)
+    )
+
+
+def _read_day(spark: SparkSession, path: str, day: date) -> DataFrame:
+    # Filtering on the partition column means Delta reads only that directory --
+    # partition pruning. Filtering on observed_at instead would read the whole table and
+    # discard most of it, which is the usual reason a "fast" partitioned table is slow.
+    return spark.read.format("delta").load(path).filter(F.col("dt") == F.lit(day))
+
+
+def build_silver(spark: SparkSession, day: date) -> int:
+    """bronze -> silver for one day. Returns the row count written."""
+    bronze = _read_day(spark, spark_common.bronze_path(), day)
+    silver = (
+        flag_quality(deduplicate(bronze))
+        .join(F.broadcast(station_dim(spark)), on="station_id", how="left")
+        .select(
+            "station_id",
+            "station_name",
+            "lat",
+            "lon",
+            "elevation_m",
+            "observed_at",
+            "temp_c",
+            "humidity_pct",
+            "wind_speed_ms",
+            "pressure_hpa",
+            "precip_mm",
+            "is_valid",
+            "quality_flag",
+            "dt",
+        )
+    )
+    silver.cache()
+    count = silver.count()
+    _write_day(silver, spark_common.silver_path(), day)
+    silver.unpersist()
+    return count
+
+
+def build_gold(spark: SparkSession, day: date) -> int:
+    """silver -> gold for one day, and into Mongo. Returns the row count written."""
+    gold = daily_metrics(_read_day(spark, spark_common.silver_path(), day))
+    gold.cache()
+    count = gold.count()
+    _write_day(gold, spark_common.gold_path(), day)
+    _publish(gold)
+    gold.unpersist()
+    return count
+
+
+def _publish(gold: DataFrame) -> None:
+    """Mirror gold into Mongo so the API can serve daily numbers without Spark.
+
+    Keyed on (station_id, dt) and upserted, so re-running a backfill updates the
+    existing document rather than creating a second one.
+    """
+    from pymongo import UpdateOne
+
+    rows = [row.asDict() for row in gold.collect()]
+    if not rows:
+        return
+    operations = [
+        UpdateOne(
+            {"station_id": row["station_id"], "dt": row["dt"].isoformat()},
+            {"$set": {k: v for k, v in row.items() if k not in ("station_id", "dt")}},
+            upsert=True,
+        )
+        for row in rows
+    ]
+    with mongo_client() as client:
+        client[DATABASE][METRICS_DAILY].bulk_write(operations, ordered=False)
+
+
+def run(day: date) -> None:
+    """Rebuild one day, end to end. Safe to run as many times as you like."""
+    spark = spark_common.build_session(f"skylake-batch-{day.isoformat()}")
+    print(f"=== rebuilding {day.isoformat()} ===")
+    print(f"silver: {build_silver(spark, day)} rows")
+    print(f"gold  : {build_gold(spark, day)} rows")
+    spark.stop()

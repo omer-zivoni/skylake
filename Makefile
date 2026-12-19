@@ -95,6 +95,19 @@ metrics:  ## Show the most recent 5-minute windows
 	docker compose exec -T mongo mongosh skylake --quiet --eval \
 		'db.metrics_5min.find().sort({window_start:-1}).limit(10).forEach(d => print(d.station_id, d.window_start.toISOString(), "avg", d.avg_temp_c.toFixed(1), "n=" + d.reading_count))'
 
+batch:  ## Rebuild one day end to end: make batch DATE=2026-12-19
+	@test -n "$(DATE)" || (echo 'usage: make batch DATE=YYYY-MM-DD' && exit 1)
+	docker compose run --rm spark-job batch --date $(DATE)
+
+gold:  ## Show the gold daily metrics
+	docker compose run --rm --entrypoint python spark-job -c "\
+	from skylake.common.spark import build_session, gold_path; \
+	s = build_session('inspect-gold'); \
+	s.read.format('delta').load(gold_path()).orderBy('dt','station_id').show(20, truncate=False)"
+
+verify-backfill:  ## Corrupt a day, re-run the backfill, prove it heals
+	bash scripts/verify_backfill.sh
+
 dlq:  ## Show what is sitting in the dead-letter topic
 	docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
 		--bootstrap-server kafka:9092 --topic weather.obs.dlq \

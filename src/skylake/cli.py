@@ -45,6 +45,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--trigger", default="5 seconds")
 
+    batch = sub.add_parser("batch", help="rebuild one day: bronze -> silver -> gold")
+    batch.add_argument(
+        "--date",
+        required=True,
+        help="the day to rebuild, YYYY-MM-DD. Re-running is safe and idempotent.",
+    )
+
     return parser
 
 
@@ -79,6 +86,14 @@ def main(argv: list[str] | None = None) -> int:
         from skylake.streaming import serving
 
         serving.run(trigger=args.trigger)
+        return 0
+
+    if args.command == "batch":
+        from datetime import date as _date
+
+        from skylake.batch import jobs
+
+        jobs.run(_date.fromisoformat(args.date))
         return 0
 
     raise AssertionError(f"unhandled command: {args.command}")

@@ -41,6 +41,14 @@ def bronze_path() -> str:
     return f"{data_dir()}/bronze/observations"
 
 
+def silver_path() -> str:
+    return f"{data_dir()}/silver/observations"
+
+
+def gold_path() -> str:
+    return f"{data_dir()}/gold/daily_station_metrics"
+
+
 def checkpoint_path(name: str) -> str:
     """Where Spark records which Kafka offsets it has committed.
 
