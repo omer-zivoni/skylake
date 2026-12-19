@@ -17,6 +17,9 @@ Pre-loaded names:
     parse              your parse_observations, as it is on disk right now
     classify           your classify_rejects
     to_dlq             your to_dlq_records
+    latest  metrics    serving layer: latest_per_station, five_minute_metrics
+    dedup  flag  daily batch layer: deduplicate, flag_quality, daily_metrics
+    bronze_day()       a Kafka-free sample day shaped like bronze, for the batch work
     topic()            the REAL Kafka topic as a batch DataFrame (`make peek` only)
     reload()           re-read bronze_job.py AND validate.py after an edit, and rebind all three
     F                  pyspark.sql.functions
@@ -42,7 +45,7 @@ from __future__ import annotations
 
 import os
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # F and OBSERVATION_SCHEMA are unused *here* but are the whole point of the REPL:
 # they are pre-imported so you can reach for them without typing an import first.
@@ -117,6 +120,39 @@ def all_faults():
     return df
 
 
+def bronze_day(day="2026-07-15"):
+    """A small bronze-shaped day for working on the batch layer.
+
+    8 rows for one station: two identical duplicates, one impossible temperature, one
+    45-minute-late record, and four clean readings. Enough to exercise deduplicate,
+    flag_quality and daily_metrics without touching Kafka.
+    """
+    from datetime import date as _date
+
+    base = datetime.fromisoformat(f"{day}T12:00:00+00:00")
+    d = _date.fromisoformat(day)
+    rows = [
+        #  minutes, temp, kafka_offset
+        (0, 10.0, 100),
+        (1, 12.0, 101),
+        (1, 12.0, 102),  # duplicate of the row above: same observed_at
+        (2, 999.0, 103),  # impossible
+        (3, 14.0, 104),
+        (4, 16.0, 105),
+        (-45, 5.0, 106),  # 45 minutes late: the watermark dropped this, bronze kept it
+        (6, 18.0, 107),
+    ]
+    return spark.createDataFrame(
+        [
+            ("IL-TLV-01", base + timedelta(minutes=m), t, 60.0, 3.0, 1013.0, 0.5, o, d)
+            for m, t, o in rows
+        ],
+        "station_id STRING, observed_at TIMESTAMP, temp_c DOUBLE, humidity_pct DOUBLE, "
+        "wind_speed_ms DOUBLE, pressure_hpa DOUBLE, precip_mm DOUBLE, "
+        "kafka_offset BIGINT, dt DATE",
+    )
+
+
 raw = kafka_df(None)
 bad = kafka_df("parse_error")
 missing = kafka_df("schema_violation")
@@ -130,20 +166,27 @@ def reload():
     interpreter until you reload it. This keeps the JVM alive across edits, which turns
     a 4-second feedback loop into an instant one.
 
-    Rebinds ``parse``, ``classify`` and ``to_dlq``. Order matters: ``validate`` is
-    reloaded first because ``bronze_job`` imports from it, and a stale import would
-    leave ``bronze_job`` pointing at the previous version.
+    Order matters: ``validate`` is reloaded before ``bronze_job`` because the latter
+    imports from it, and a stale import would leave ``bronze_job`` pointing at the
+    previous version.
     """
     import importlib
 
-    from skylake.streaming import bronze_job, validate
+    from skylake.batch import transforms
+    from skylake.streaming import bronze_job, serving, validate
 
-    importlib.reload(validate)
-    importlib.reload(bronze_job)
+    for module in (validate, bronze_job, serving, transforms):
+        importlib.reload(module)
+
     globals().update(
         parse=bronze_job.parse_observations,
         classify=validate.classify_rejects,
         to_dlq=validate.to_dlq_records,
+        latest=serving.latest_per_station,
+        metrics=serving.five_minute_metrics,
+        dedup=transforms.deduplicate,
+        flag=transforms.flag_quality,
+        daily=transforms.daily_metrics,
     )
     return bronze_job.parse_observations
 

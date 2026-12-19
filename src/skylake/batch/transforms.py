@@ -21,6 +21,7 @@ Every function here is DataFrame in, DataFrame out. No I/O, no session, no dates
 from __future__ import annotations
 
 from pyspark.sql import DataFrame
+from pyspark.sql import window as Window
 
 #: Physically possible ranges for a terrestrial weather station. Anything outside is a
 #: broken sensor, not weather. Deliberately wide: the job is to catch nonsense like
@@ -59,7 +60,12 @@ def deduplicate(bronze: DataFrame) -> DataFrame:
       - ``dropDuplicates(["station_id", "observed_at"])`` is shorter and *non-deterministic*
         about which row survives. Avoid it here, and be able to say why.
     """
-    raise NotImplementedError("Step 5: implement deduplicate")
+    return (
+        bronze.addColumn(Window.partitionBy("station_id", "observed_at").orderBy("kafka_offset"))
+        .alias("rn")
+        .filter("rn = 1")
+        .dropColumn("rn")
+    )
 
 
 def flag_quality(observations: DataFrame) -> DataFrame:
