@@ -14,6 +14,9 @@ a test.
 > distinct `(kafka_partition, kafka_offset)` pairs. Step 3 adds the dead-letter queue —
 > bronze currently drops unparseable records silently, on purpose.
 >
+> **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
+> its columns and its layer contract.
+>
 > **[docs/DECISIONS.md](docs/DECISIONS.md) is the one to read** — every non-obvious
 > choice, why it was made, what was rejected, and what it costs. Full plan in
 > [docs/DESIGN.md](docs/DESIGN.md).
