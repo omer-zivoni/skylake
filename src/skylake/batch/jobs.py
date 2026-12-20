@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from pymongo.errors import PyMongoError
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -124,6 +125,15 @@ def _publish(gold: DataFrame) -> None:
 
     Keyed on (station_id, dt) and upserted, so re-running a backfill updates the
     existing document rather than creating a second one.
+
+    **A Mongo failure here warns rather than raises.** By the time this runs the gold
+    Delta table is already committed, so the lake — the authoritative copy — is correct.
+    Mongo is a derived view that any later backfill rebuilds. Letting an outage in the
+    serving store fail the pipeline would invert the dependency: the thing that must
+    never miss a record would be held hostage by the thing that can always be rebuilt.
+
+    The warning is deliberately loud and names the fix. Swallowing it silently would be
+    the opposite mistake.
     """
     from pymongo import UpdateOne
 
@@ -138,8 +148,16 @@ def _publish(gold: DataFrame) -> None:
         )
         for row in rows
     ]
-    with mongo_client() as client:
-        client[DATABASE][METRICS_DAILY].bulk_write(operations, ordered=False)
+    try:
+        with mongo_client() as client:
+            client[DATABASE][METRICS_DAILY].bulk_write(operations, ordered=False)
+    except PyMongoError as exc:
+        day = rows[0]["dt"].isoformat()
+        print(
+            f"WARNING: gold for {day} is written to Delta but was NOT mirrored to "
+            f"Mongo ({type(exc).__name__}). The lake is correct; the serving view is "
+            f"stale. Re-run `skylake batch --date {day}` once Mongo is reachable."
+        )
 
 
 def run(day: date) -> None:

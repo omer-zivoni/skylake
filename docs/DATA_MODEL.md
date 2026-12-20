@@ -131,6 +131,13 @@ day's total is the same whether readings arrive every 400 ms or every 15 minutes
 | 1 minute | 4.4 · 6.7 · 12.5 · 13.9 · 36.8 |
 | 15 minutes | 15.0 · 3.6 · 22.7 · 21.0 · 9.4 |
 
+**History keeps the old meaning.** The change was to what `precip_mm` *means*, and bronze
+is immutable — rows written before 2026-12-20 carry the old per-reading semantics, so a
+backfill of those days faithfully reproduces totals around 1,000 mm. That is the backfill
+working correctly, not failing. Redefining a field splits your history in two; adding a
+column does not. This is what `schema_version` is for, and why a semantic change costs
+more than a schema change.
+
 Varying by weather, not by rate. An earlier version drew a random amount per *reading*,
 which at this project's ~216,000 readings per station per day produced roughly 4,300 mm —
 a once-in-a-century flood, daily, on every station. It passed every test, because no test

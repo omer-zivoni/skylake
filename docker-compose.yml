@@ -128,8 +128,13 @@ services:
     depends_on:
       kafka-init:
         condition: service_completed_successfully
+      mongo:
+        condition: service_healthy
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # The batch job mirrors gold into Mongo, so this service needs the URI too.
+      # Without it pymongo falls back to localhost, which inside a container is itself.
+      MONGO_URI: mongodb://mongo:27017
       SKYLAKE_DATA_DIR: /app/data
       SPARK_LOG_LEVEL: WARN
     volumes:
@@ -145,7 +150,12 @@ services:
     # Exceeding 2g fails the job loudly instead of silently eating the disk, which is
     # the right way round. Check with `docker ps -a --size`, not just `du`.
     tmpfs:
-      - /tmp:size=2g
+      # `exec` is required, not optional. Docker mounts tmpfs noexec by default, and
+      # Spark extracts native libraries (snappy, lz4) into /tmp and then memory-maps
+      # them executable. Without it every job dies with UnsatisfiedLinkError:
+      # "failed to map segment from shared object" -- which names the symptom and not
+      # the cause, and sends you looking for a missing library rather than a mount flag.
+      - /tmp:size=2g,exec
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
@@ -181,7 +191,12 @@ services:
     # Exceeding 2g fails the job loudly instead of silently eating the disk, which is
     # the right way round. Check with `docker ps -a --size`, not just `du`.
     tmpfs:
-      - /tmp:size=2g
+      # `exec` is required, not optional. Docker mounts tmpfs noexec by default, and
+      # Spark extracts native libraries (snappy, lz4) into /tmp and then memory-maps
+      # them executable. Without it every job dies with UnsatisfiedLinkError:
+      # "failed to map segment from shared object" -- which names the symptom and not
+      # the cause, and sends you looking for a missing library rather than a mount flag.
+      - /tmp:size=2g,exec
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
