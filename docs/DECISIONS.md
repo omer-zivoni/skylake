@@ -543,6 +543,8 @@ way round for a failure nobody is watching for.
 would now fail rather than spill. Acceptable at this scale — and a job that needs more
 than 2 GB of spill on 8 stations has a bug worth knowing about.
 
+Written up as an incident in [INCIDENTS.md](INCIDENTS.md) §1.
+
 **How to check.** `make disk`, or `docker ps -a --size` — the per-container `SIZE`
 column is the one that matters. `docker system df` gives the totals but not the culprit.
 

@@ -19,6 +19,9 @@ a test.
 >
 > Step 5 adds the batch layer: silver, gold, and an idempotent per-day backfill.
 >
+> **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found. Five
+> of six failures raised no error at the time; one filled a 413 GB disk.
+>
 > **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
 > its columns and its layer contract.
 >

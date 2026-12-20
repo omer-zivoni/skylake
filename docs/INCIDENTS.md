@@ -1,0 +1,289 @@
+# Incidents
+
+Things that went wrong while building this, written up as they were found. Each entry
+is **symptom → diagnosis → root cause → fix → lesson**.
+
+Separate from [DECISIONS.md](DECISIONS.md) on purpose. That file answers *"why is the
+code like this?"*. This one answers *"what did you not see coming?"* — which is the more
+interesting question, and the one that gets asked in interviews.
+
+A pattern runs through most of these: **the failures that cost real time did not raise
+errors.** They produced confident, plausible, wrong answers. A crash tells you where to
+look; a wrong number does not tell you it is wrong.
+
+---
+
+## 1. The pipeline filled a 413 GB disk
+
+**Date:** 2026-12-20 · **Severity:** stopped all other work on the machine
+
+### Symptom
+
+The laptop ran out of disk. Not the project — the whole machine. This project was the
+only new thing on it.
+
+### Diagnosis
+
+The obvious suspects were all innocent:
+
+```
+./data (the Delta tables, bind-mounted)     567 MB
+docker volumes (Kafka + Mongo)              414 MB
+docker build cache                            0 B
+```
+
+567 MB of data cannot fill 413 GB. `docker system df` showed the totals but not the
+culprit — it reports `Containers 159.7GB` without saying which. The answer came from
+`docker ps -a --size`, which breaks it down per container:
+
+```
+skylake-spark-job       127GB  (virtual 128GB)   Exited (1)
+skylake-spark-serving    32.4GB (virtual 33.3GB) Exited (1)
+skylake-producer          4.1kB                  Exited (0)
+skylake-mongo             8.19kB                 Exited (0)
+```
+
+### Root cause
+
+Two compounding mistakes.
+
+**Spark writes shuffle spill and scratch to `/tmp` inside the container.** That is the
+container's *writable layer* — not a volume, not the bind mount. It is invisible to
+`du` on the project directory and to `docker volume ls`, which is exactly why the first
+twenty minutes of looking found nothing.
+
+**`restart: on-failure` had no retry cap.** Both services had exited with status 1.
+Docker restarted them, they failed again, and each attempt spilled more scratch. An
+overnight crash loop turned a leak into 159 GB.
+
+### Fix
+
+Three guards, in `docker-compose.yml`:
+
+```yaml
+tmpfs:
+  - /tmp:size=2g        # RAM-backed, hard-capped, discarded when the container stops
+logging:
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+restart: on-failure:3   # was: unlimited
+```
+
+The tmpfs is the important one. A runaway job now fails with *"No space left on device"*
+inside its own container at 2 GB. **The host disk is no longer reachable from there.**
+
+Plus two Makefile targets so the question is cheap to ask:
+
+```bash
+make disk      # df + per-container sizes + docker system df + ./data, one view
+make reclaim   # prune stopped containers and build cache, keep images
+```
+
+`make reclaim` recovered 159.7 GB and took the disk from 92% to 54%.
+
+### Lessons
+
+- **`du` and `docker volume ls` do not see container writable layers.**
+  `docker ps -a --size` does. That column is the first place to look, not the last.
+- **An uncapped restart policy turns a bug into an outage.** The job failing was a
+  nuisance; the job failing *repeatedly, unattended, all night* was the incident.
+- **Bound what you cannot watch.** A tmpfs with a size limit converts a silent,
+  unbounded, invisible failure into a loud, immediate, local one. That trade is almost
+  always worth making.
+- The cost was not a design error — it was leaving a dev stack running after walking
+  away. `make down` at the end of a session would have prevented all of it.
+
+---
+
+## 2. De-duplication would have destroyed 57% of the data
+
+**Severity:** would have been silent and unrecoverable
+
+### Symptom
+
+None. Every test was green, lint was clean, CI was green.
+
+The problem surfaced only when the real topic was consumed and the counts reconciled
+against the producer's own ledger:
+
+```
+duplicate pairs measured:  1157 in 2000 records  (115%)
+duplicate rate configured:                         3%
+```
+
+A 38× discrepancy, and a figure over 100% that should have been impossible.
+
+### Root cause
+
+`observed_at` was rendered at **second** precision. The producer emits 20 records/sec
+across 8 stations, so each station produced ~2.5 observations inside the same second —
+all with an identical timestamp.
+
+`(station_id, observed_at)` is the de-duplication key. It was not unique. Step 5 would
+have collapsed ~57% of legitimate observations into single rows, and the daily
+aggregates would have been quietly wrong forever.
+
+### Fix
+
+One word: `timespec="milliseconds"`. Plus two regression tests.
+
+After: 26 duplicate pairs in 992 records, exactly matching the producer's tally of 52
+duplicate records.
+
+### Lessons
+
+- **The test suite had a blind spot shaped exactly like the bug.** Tests stepped the
+  clock in 5-minute increments, so keys never collided. A test only has power if its
+  inputs can distinguish the right answer from the wrong one.
+- **Testing and verification catch different things.** Unit tests check "does this
+  function do what I think?". Reconciling against independent ground truth checks "does
+  the system do what I think, on real data?". This project needs both, and this bug is
+  why.
+- The producer's fault ledger — a tally it keeps and never sends downstream — is what
+  made the discrepancy visible at all. **Build the oracle before you need it.**
+
+---
+
+## 3. A verification script reported an impossible number
+
+**Severity:** undermined the project's headline claim
+
+### Symptom
+
+`verify_restart.sh` printed:
+
+```
+ROWS=84308 DISTINCT_OFFSETS=84412
+```
+
+More distinct `(partition, offset)` pairs than rows. Arithmetically impossible for any
+fixed table.
+
+### Root cause
+
+The script called `.count()` and then a separate `countDistinct`. A Spark DataFrame is
+lazy and re-reads its source for every action, and the streaming job was still
+appending. The two numbers described two different Delta versions — two different
+tables.
+
+### Fix
+
+One action, one snapshot:
+
+```python
+df.agg(count("*"), countDistinct("kafka_partition", "kafka_offset"))
+```
+
+### Lesson
+
+**In Spark, two actions over a live source are two different questions.** Any check
+that compares numbers must gather them in a single action. The verdict happened to be
+correct, but a check that can print an impossible number is not trustworthy enough to be
+the evidence for anything.
+
+---
+
+## 4. A verification script tested code that did not exist
+
+**Severity:** an hour debugging the wrong thing
+
+### Symptom
+
+`verify_invariant.sh` FAILED with `bronze=975, dlq=0` against 992 produced — immediately
+after `classify_rejects` and `write_dlq` were written and their tests passed.
+
+The numbers were *explicable*, which is what made it convincing: 975 = 992 − 17 parse
+errors, exactly what the old Step 2 code would produce.
+
+### Root cause
+
+`docker compose run spark-job` used `skylake-app:latest`, an image built before the new
+code existed. The container ran the previous version. The code on disk was never
+executed.
+
+### Fix
+
+The script now runs `docker compose build` before anything else.
+
+### Lesson
+
+**A verification script that can test a stale build is worse than no script**, because
+it produces wrong answers with the same authority as right ones. Thirty seconds of
+rebuild is the price of the result meaning something.
+
+---
+
+## 5. A race that would always have truncated the DLQ
+
+**Severity:** caught before it ran
+
+### Symptom
+
+None — spotted while reading the code after fixing incident 4.
+
+### Root cause
+
+`run()` used `spark.streams.awaitAnyTermination()` for both trigger modes. With
+`processingTime` that is right: the queries never end, so the call returning means
+something died.
+
+With `availableNow` both queries *do* end, and `awaitAnyTermination` returns when the
+**first** one does. The process would then exit and kill the other mid-flight.
+
+The DLQ carries ~4% of the volume, so it always finishes last — meaning the truncated
+query would **always** be the DLQ, breaking `raw == bronze + dlq` in precisely the
+direction that looks like data loss.
+
+### Fix
+
+Branch on the trigger: `awaitTermination()` on each query for `availableNow`,
+`awaitAnyTermination()` otherwise.
+
+### Lesson
+
+A concurrency bug with a *consistent* bias is more dangerous than a flaky one. This
+would not have looked like a race — it would have looked like a reproducible data-loss
+bug in the DLQ writer, and the search would have started in the wrong file.
+
+---
+
+## 6. Two specification bugs, found before they cost anyone time
+
+**Severity:** none — caught by process
+
+Each step's tests were written first, then solved privately against a throwaway
+reference implementation before being handed over as an exercise. That caught:
+
+- **`from_json` in PERMISSIVE mode returns a struct of all-nulls on malformed input,
+  not a null struct.** So `col("obs").isNotNull()` is true for complete garbage, and the
+  obvious implementation of `parse_ok` is true for everything. The spec had asserted the
+  wrong thing.
+- **`collect()` converts timestamps to the driver's local timezone.** A test asserting a
+  UTC datetime passed in CI and failed locally by three hours. Timestamp assertions now
+  render inside Spark via `date_format`, which honours the session timezone. *(This one
+  recurred in Step 4 and is now a named helper, `as_collected`.)*
+
+### Lesson
+
+**A specification nobody has executed is a hypothesis.** Writing the tests first is only
+half of test-first; running them against a known-good implementation is the half that
+finds the tests' own bugs.
+
+---
+
+## What these have in common
+
+| Incident | Did it raise an error? | How was it found? |
+|---|---|---|
+| 1. Disk | eventually, everywhere | the machine stopped working |
+| 2. Dedup key | no | reconciliation against ground truth |
+| 3. Impossible count | no | the number was absurd on its face |
+| 4. Stale image | yes — but a *plausible* failure | the numbers looked explicable |
+| 5. DLQ race | no | reading the code |
+| 6. Spec bugs | yes, once executed | running the spec |
+
+Five of six produced no error at the moment they were introduced. The one defence that
+worked repeatedly was **comparing the system against something that knows the answer
+independently** — the producer's fault ledger, an arithmetic invariant, a second
+implementation. Tests verify a function against your understanding of it. Only an
+independent oracle catches the cases where your understanding was wrong.
