@@ -99,7 +99,23 @@ def flag_quality(observations: DataFrame) -> DataFrame:
       - Build the flag with a ``when(...).when(...)`` chain over VALID_RANGES.
       - ``is_valid`` is true when nothing failed — i.e. when the flag is null.
     """
-    raise NotImplementedError("Step 5: implement flag_quality")
+    return observations.withColumn(
+        "quality_flag",
+        F.when(~F.col("temp_c").between(*VALID_RANGES["temp_c"]), "temp_c")
+        .when(
+            ~F.col("humidity_pct").between(*VALID_RANGES["humidity_pct"]),
+            "humidity_pct_out_of_range",
+        )
+        .when(
+            ~F.col("wind_speed_ms").between(*VALID_RANGES["wind_speed_ms"]),
+            "wind_speed_ms_out_of_range",
+        )
+        .when(
+            ~F.col("pressure_hpa").between(*VALID_RANGES["pressure_hpa"]),
+            "pressure_hpa_out_of_range",
+        )
+        .otherwise(None),
+    ).withColumn("is_valid", F.col("quality_flag").isNull())
 
 
 def daily_metrics(silver: DataFrame) -> DataFrame:
