@@ -247,7 +247,57 @@ bug in the DLQ writer, and the search would have started in the wrong file.
 
 ---
 
-## 6. Two specification bugs, found before they cost anyone time
+## 6. A verification script asserted something it could not disprove
+
+**Severity:** none — but it invalidated the claim it existed to prove
+
+### Symptom
+
+`verify_backfill.sh` passed, reporting all three of its claims as verified:
+
+```
+PASS: the day is byte-identical to its original state.
+      Idempotent, self-healing, and other days were untouched throughout.
+```
+
+### Root cause
+
+The third claim was vacuous. The script checked `OTHER_ROWS` — rows in gold outside the
+day being rebuilt — and gold held exactly one day, so `OTHER_ROWS` was 0 before and 0
+after. The assertion would have passed whether `replaceWhere` was surgical or whether
+the job truncated the entire table on every run.
+
+**That is the one claim the check existed for.** Idempotency and self-healing are
+properties of any correct rebuild; *isolation* is what `replaceWhere` buys over
+`mode("overwrite")`, and it was the only one not being tested.
+
+### Fix
+
+The script now backfills a second day first, so there is something to protect. It also
+reports explicitly when no other day is available, rather than quietly claiming a pass:
+
+```
+8 rows in other partitions survived every rewrite, so
+replaceWhere is surgical rather than a whole-table overwrite.
+```
+
+A second bug surfaced while fixing it: the shell extraction used `sed` on a multi-line
+string without grepping the relevant line first, so `other_rows` came out as three lines
+and the numeric comparison failed with a syntax error. The same extraction elsewhere in
+the project greps first — the careful version and the careless version were twenty lines
+apart.
+
+### Lesson
+
+**A check that cannot fail is not a check.** This is the same flaw as §2's blind spot,
+one level up: there the test inputs could not distinguish right from wrong, here the
+*environment* could not. Both passed, both proved nothing, and both looked like
+evidence.
+
+Worth asking of any new assertion: *what would have to be true for this to fail?* If the
+answer is "nothing reachable from here", the assertion is decoration.
+
+## 7. Two specification bugs, found before they cost anyone time
 
 **Severity:** none — caught by process
 
@@ -280,9 +330,10 @@ finds the tests' own bugs.
 | 3. Impossible count | no | the number was absurd on its face |
 | 4. Stale image | yes — but a *plausible* failure | the numbers looked explicable |
 | 5. DLQ race | no | reading the code |
-| 6. Spec bugs | yes, once executed | running the spec |
+| 6. Vacuous assertion | no — it *passed* | noticing OTHER_ROWS was 0 |
+| 7. Spec bugs | yes, once executed | running the spec |
 
-Five of six produced no error at the moment they were introduced. The one defence that
+Six of seven produced no error at the moment they were introduced. The one defence that
 worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second
 implementation. Tests verify a function against your understanding of it. Only an

@@ -33,6 +33,30 @@ print('OTHER_ROWS=' + str(df.filter(\"dt <> '$DAY'\").count()))
 " 2>/dev/null | grep -E '^(DAY_HASH|DAY_ROWS|OTHER_ROWS)='
 }
 
+# Seed a SECOND day before testing isolation.
+#
+# Without this the "other days were untouched" check is vacuous: gold holds one day,
+# OTHER_ROWS is 0 before and after, and the assertion passes no matter what the job
+# does. A check that cannot fail is not a check. replaceWhere being surgical rather
+# than a whole-table overwrite is the entire reason it is used here, so it is the one
+# claim that most needs a witness.
+OTHER_DAY=$(docker compose run --rm --entrypoint python spark-job -c "
+from skylake.common.spark import build_session, bronze_path
+s = build_session('pick-other')
+days = [r.dt.isoformat() for r in
+        s.read.format('delta').load(bronze_path()).select('dt').distinct().collect()]
+other = sorted(d for d in days if d != '$DAY')
+print('OTHER=' + (other[-1] if other else ''))" 2>/dev/null | grep '^OTHER=' | cut -d= -f2)
+
+if [[ -n "$OTHER_DAY" ]]; then
+  say "seeding a second day ($OTHER_DAY) so the isolation check has a witness"
+  docker compose run --rm spark-job batch --date "$OTHER_DAY" 2>&1 | grep -E '^(silver|gold)'
+else
+  echo
+  echo "NOTE: bronze holds only one day, so the isolation check cannot be exercised."
+  echo "      Produce more data across days to make that assertion meaningful."
+fi
+
 say "rebuilding $DAY"
 docker compose run --rm spark-job batch --date "$DAY" 2>&1 | grep -E '^(silver|gold|===)'
 
@@ -71,9 +95,19 @@ docker compose run --rm spark-job batch --date "$DAY" 2>&1 | grep -E '^(silver|g
 healed=$(gold_fingerprint); echo "$healed" | sed 's/^/    /'
 
 echo
+# grep the one line first: $healed is multi-line, and sed passes non-matching lines
+# through unchanged, which yields a three-line "number".
+other_rows=$(echo "$healed" | grep -o 'OTHER_ROWS=[0-9]*' | cut -d= -f2)
+
 if [[ "$healed" == "$before" ]]; then
   echo "PASS: the day is byte-identical to its original state."
-  echo "      Idempotent, self-healing, and other days were untouched throughout."
+  echo "      Idempotent and self-healing."
+  if [[ "${other_rows:-0}" -gt 0 ]]; then
+    echo "      $other_rows rows in other partitions survived every rewrite, so"
+    echo "      replaceWhere is surgical rather than a whole-table overwrite."
+  else
+    echo "      NOTE: no other days in gold, so isolation was NOT exercised."
+  fi
 else
   echo "FAIL: the backfill did not restore the day."
   echo "      before: $before"
