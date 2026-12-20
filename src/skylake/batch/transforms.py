@@ -32,6 +32,10 @@ VALID_RANGES = {
     "humidity_pct": (0.0, 100.0),
     "wind_speed_ms": (0.0, 120.0),  # above this is a tornado, not a measurement
     "pressure_hpa": (850.0, 1100.0),
+    # Accumulation since the station's previous reading, so the bound is per-reading
+    # rather than per-day. 200 mm in one interval is a broken gauge at any sane
+    # reporting rate; the world record for a *day* is around 1800 mm.
+    "precip_mm": (0.0, 200.0),
 }
 
 
@@ -148,4 +152,12 @@ def daily_metrics(silver: DataFrame) -> DataFrame:
       - ``F.count("*")`` for all rows; ``F.sum(col("is_valid").cast("int"))`` for valid.
       - ``F.round(..., 1)`` on the percentage.
     """
-    raise NotImplementedError("Step 5: implement daily_metrics")
+    valid_temp = F.when(F.col("is_valid"), F.col("temp_c"))
+    valid_wind = F.when(F.col("is_valid"), F.col("wind_ms"))
+    valid_temp = F.when(F.col("is_valid"), F.col("temp_c"))
+    return silver.groupBy("station_id", "dt").agg(
+        F.min(valid_temp).alias("min_temp_c"),
+        F.max(valid_temp).alias("max_temp_c"),
+        F.avg(valid_temp).alias("avg_temp_c"),
+        F.max(),
+    )

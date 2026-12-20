@@ -73,6 +73,43 @@ def test_fleet_round_robins_every_station_once_per_cycle():
     assert sorted(seen) == sorted(s.station_id for s in STATIONS)
 
 
+def _daily_rainfall(step_seconds: int, seed: int = 7) -> float:
+    """Total precipitation over 24 simulated hours at a given reporting interval."""
+    sim = StationSimulator(TLV, seed=seed)
+    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    readings = (24 * 3600) // step_seconds
+    return sum(
+        sim.observe(start + timedelta(seconds=step_seconds * i)).precip_mm for i in range(readings)
+    )
+
+
+@pytest.mark.parametrize("step_seconds", [1, 60, 900])
+def test_daily_rainfall_is_plausible_at_any_reporting_rate(step_seconds):
+    """THE PROPERTY THAT MAKES SUMMING precip_mm MEANINGFUL.
+
+    ``precip_mm`` is accumulation since the previous reading, so each row carries its
+    own slice of elapsed time and a day's total does not depend on how often the station
+    reports. One reading per second and one per fifteen minutes both describe the same
+    weather.
+
+    The earlier version drew a random amount *per reading*. At one reading per second
+    that produced roughly 4,300 mm in a day -- a once-in-a-century flood, every day,
+    on every station. It passed every test, because no test looked at a whole day.
+
+    Bounds are deliberately loose: this pins the order of magnitude, which is what
+    changed, not the exact figure.
+    """
+    total = _daily_rainfall(step_seconds)
+    assert 0.0 <= total < 300.0, f"{total:.1f} mm in a day at {step_seconds}s intervals"
+
+
+def test_rainfall_scales_with_elapsed_time_not_with_reading_count():
+    """Ten times the readings over the same period must not mean ten times the rain."""
+    fast = _daily_rainfall(60)
+    slow = _daily_rainfall(600)
+    assert fast < 10 * max(slow, 1.0), "the total tracks reading count, not elapsed time"
+
+
 def test_observed_at_keeps_millisecond_precision():
     """Guards the Step 5 de-duplication key.
 

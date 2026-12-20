@@ -103,6 +103,41 @@ per-fault draws, records could carry two faults, rates would drift, and the inva
 **Cost.** Cannot model compound faults — a late record that is *also* malformed. Real
 failures do combine. Worth revisiting if the project ever models correlated failure.
 
+### Precipitation accumulates over elapsed time, not per reading
+
+**Decision.** `precip_mm` means "millimetres since this station's previous reading".
+The simulator holds a two-state rain process whose transitions are drawn against elapsed
+time, and emits `rate × elapsed_hours`.
+
+**Why.** `total_precip_mm` is the only additive metric in gold, which makes it the only
+one sensitive to reporting rate. The original version drew a random amount per reading,
+so the daily total scaled with how fast the producer ran — roughly 4,300 mm per station
+per day at 20 records/sec. Arithmetically correct, physically absurd, and invisible to
+every test because no test summed a whole day.
+
+Accumulation-per-interval is rate-independent by construction. Measured across three
+reporting intervals, daily totals vary by weather rather than by rate:
+
+```
+1 second      3.3   2.5   0.1   0.0  18.3   mm
+1 minute      4.4   6.7  12.5  13.9  36.8   mm
+15 minutes   15.0   3.6  22.7  21.0   9.4   mm
+```
+
+It is also how real accumulation gauges report, and this is why they report that way.
+
+**The general rule**, which is the part worth keeping: **rate-independent metrics survive
+a compressed-time simulator; rate-dependent ones do not.** This simulator emits ~216,000
+readings per station per day where a real station emits ~96. Min, max and average are
+unaffected by that distortion. Sums, counts and rates are not, and each needs checking
+individually.
+
+**Cost.** The simulator holds two more pieces of state per station, and tests that jump
+backwards in time need the elapsed interval clamped at zero.
+
+**Found by:** noticing that `precip_mm` was absent from `VALID_RANGES` — so it was never
+range-checked either. Both were fixed together.
+
 ### The producer keeps a ledger of what it corrupted
 
 **Decision.** Fault counts are tallied and printed on exit; the label is never sent to

@@ -26,6 +26,21 @@ SOURCE = "simulator"
 #: Peak-to-trough daily temperature swing. Larger inland, damped near the coast.
 DIURNAL_AMPLITUDE_C = 6.0
 
+#: Rain is modelled as a two-state process: dry, or raining at some mm/hour. Both the
+#: transitions and the amount are drawn against *elapsed time*, never per reading.
+#:
+#: That is the whole point. ``precip_mm`` means "accumulation since this station's
+#: previous reading", so a day's total is the same whether the station reports every
+#: 400 ms or every 15 minutes — each reading carries its own slice of elapsed time.
+#: It is also how real accumulation gauges report, and why they report that way.
+#:
+#: The alternative — a random amount per reading — makes the daily total a function of
+#: the production rate. This simulator emits ~216,000 readings per station per day where
+#: a real station emits ~96, so that version produced a once-in-a-century flood daily.
+MEAN_DRY_SPELL_HOURS = 8.0
+MEAN_WET_SPELL_HOURS = 1.5
+TYPICAL_RAIN_MM_PER_HOUR = 4.0
+
 
 def _seasonal_offset_c(ts: datetime, lat: float) -> float:
     """Northern-hemisphere seasonal swing, scaled by latitude.
@@ -58,6 +73,8 @@ class StationSimulator:
         self._rng = random.Random(f"{station.station_id}:{seed}")
         self._temp_drift = 0.0
         self._pressure = 1013.25
+        self._last_observed_at: datetime | None = None
+        self._rain_mm_per_hour = 0.0
 
     def observe(self, ts: datetime | None = None) -> Observation:
         ts = ts or utcnow()
@@ -79,7 +96,7 @@ class StationSimulator:
         self._pressure = 0.98 * self._pressure + 0.02 * 1013.25 + self._rng.gauss(0.0, 0.6)
 
         wind = abs(self._rng.gauss(3.0, 2.0))
-        precip = round(abs(self._rng.gauss(0.0, 1.2)), 1) if self._rng.random() < 0.05 else 0.0
+        precip = self._accumulate_precipitation(ts)
 
         return Observation(
             station_id=st.station_id,
@@ -93,6 +110,28 @@ class StationSimulator:
             precip_mm=precip,
             source=SOURCE,
         )
+
+    def _accumulate_precipitation(self, ts: datetime) -> float:
+        """Millimetres fallen since this station's previous reading.
+
+        Clamped at zero for the first reading and for any backwards step, so a test that
+        jumps between months cannot produce negative rainfall.
+        """
+        elapsed_hours = 0.0
+        if self._last_observed_at is not None:
+            elapsed_hours = max(0.0, (ts - self._last_observed_at).total_seconds() / 3600.0)
+        self._last_observed_at = ts
+
+        # Transition probability scales with elapsed time, so the weather behaves the
+        # same at any reporting rate. Drawn per reading instead, a fast producer would
+        # flicker between rain and sun several times a second.
+        if self._rain_mm_per_hour > 0.0:
+            if self._rng.random() < elapsed_hours / MEAN_WET_SPELL_HOURS:
+                self._rain_mm_per_hour = 0.0
+        elif self._rng.random() < elapsed_hours / MEAN_DRY_SPELL_HOURS:
+            self._rain_mm_per_hour = abs(self._rng.gauss(0.0, TYPICAL_RAIN_MM_PER_HOUR)) + 0.2
+
+        return round(self._rain_mm_per_hour * elapsed_hours, 4)
 
 
 class FleetSimulator:

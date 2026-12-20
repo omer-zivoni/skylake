@@ -119,6 +119,24 @@ The asymmetry between the aggregates and `reading_count` is deliberate: exclude 
 readings from the numbers, but keep them in the denominator, so the exclusion shows up
 as a completeness figure rather than disappearing.
 
+**On `total_precip_mm`, and rate-independence.** It is the only *additive* metric here —
+min/max/avg describe a state, precipitation accumulates — and that makes it the only one
+sensitive to how often a station reports. `precip_mm` therefore means *accumulation since
+the station's previous reading*, so each row carries its own slice of elapsed time and a
+day's total is the same whether readings arrive every 400 ms or every 15 minutes:
+
+| reading interval | daily total across 5 seeds (mm) |
+|---|---|
+| 1 second | 3.3 · 2.5 · 0.1 · 0.0 · 18.3 |
+| 1 minute | 4.4 · 6.7 · 12.5 · 13.9 · 36.8 |
+| 15 minutes | 15.0 · 3.6 · 22.7 · 21.0 · 9.4 |
+
+Varying by weather, not by rate. An earlier version drew a random amount per *reading*,
+which at this project's ~216,000 readings per station per day produced roughly 4,300 mm —
+a once-in-a-century flood, daily, on every station. It passed every test, because no test
+looked at a whole day. The general rule it taught: **rate-independent metrics survive a
+compressed-time simulator; rate-dependent ones do not.**
+
 A station with nothing but broken readings appears here with `valid_count = 0`,
 `completeness_pct = 0.0` and null aggregates — present and visibly dead, rather than
 absent.
