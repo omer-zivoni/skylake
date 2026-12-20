@@ -128,6 +128,22 @@ format:  ## Apply formatting and auto-fixes
 build:  ## Build the application image
 	docker compose build
 
+disk:  ## What this project is costing you in disk
+	@df -h / | tail -1
+	@echo
+	@docker ps -a --size --format 'table {{.Names}}\t{{.Size}}\t{{.Status}}'
+	@echo
+	@docker system df
+	@echo
+	@du -sh data 2>/dev/null || true
+
+reclaim:  ## Safely reclaim disk: stopped containers + build cache
+	@echo "removing stopped containers and build cache (images are kept)"
+	docker container prune -f
+	docker builder prune -f
+	@echo
+	@df -h / | tail -1
+
 clean:  ## Stop the stack and delete Kafka's data
 	docker compose down -v
 	rm -rf .pytest_cache **/__pycache__

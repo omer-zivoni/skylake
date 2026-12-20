@@ -515,6 +515,41 @@ the thing that makes these projects miserable to maintain.
 **Cost.** The producer image carries PySpark and a JVM it never uses — ~700MB instead of
 ~265MB. Accepted for the operational simplicity.
 
+### Spark scratch on a capped tmpfs, and restarts capped at 3
+
+**Decision.** Both Spark services mount `/tmp` as a 2 GB tmpfs, cap container logs at
+3×10 MB, and use `restart: on-failure:3` rather than unlimited.
+
+**Why.** Left running overnight, this project filled a 413 GB disk. The space was not
+where anyone would look:
+
+```
+skylake-spark-job       127GB    container writable layer
+skylake-spark-serving    32.4GB  container writable layer
+./data (bind mount)       567MB
+docker volumes            414MB
+```
+
+Spark writes shuffle spill and scratch to `/tmp` **inside the container**, which lands
+in the writable layer — invisible to `du` on the project directory and to
+`docker volume ls`, and unbounded. Both jobs had exited non-zero, and an uncapped
+`restart: on-failure` meant they crash-looped, spilling more on every restart.
+
+A tmpfs is RAM-backed, hard-capped and discarded when the container stops. Exceeding
+2 GB now fails the job loudly instead of quietly eating the disk, which is the right
+way round for a failure nobody is watching for.
+
+**Cost.** 2 GB of RAM per Spark service while running, and a genuinely large shuffle
+would now fail rather than spill. Acceptable at this scale — and a job that needs more
+than 2 GB of spill on 8 stations has a bug worth knowing about.
+
+**How to check.** `make disk`, or `docker ps -a --size` — the per-container `SIZE`
+column is the one that matters. `docker system df` gives the totals but not the culprit.
+
+**Reclaiming.** `make reclaim` removes stopped containers and build cache, keeping
+images. Do **not** run `docker system prune -a` on this machine: it would delete a 10 GB
+work image that is slow to rebuild.
+
 ### Base image pinned to `python:3.10-slim-bookworm`
 
 **Decision.** Pin the Debian release, not just the Python version.

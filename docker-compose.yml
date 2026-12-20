@@ -110,8 +110,11 @@ services:
         condition: service_completed_successfully
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     command: ["produce", "--rate", "20", "--chaos"]
-    restart: on-failure
+    restart: on-failure:3
 
   # Step 2. Spark runs in *local mode* inside this container — driver and executors in
   # one JVM. A real spark-master/spark-worker cluster arrives in Step 8, and the job
@@ -134,8 +137,20 @@ services:
       # copy, so you can inspect them from PyCharm and from the host. .gitignore keeps
       # them out of git.
       - ./data:/app/data
+    # Spark writes shuffle spill and scratch to /tmp. Without this it goes to the
+    # CONTAINER'S WRITABLE LAYER -- invisible to `du` on ./data and to `docker volume ls`,
+    # and unbounded. A crash-looping job once put 127GB there and filled a 413GB disk.
+    #
+    # tmpfs makes it RAM-backed, hard-capped, and discarded when the container stops.
+    # Exceeding 2g fails the job loudly instead of silently eating the disk, which is
+    # the right way round. Check with `docker ps -a --size`, not just `du`.
+    tmpfs:
+      - /tmp:size=2g
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     command: ["stream-bronze"]
-    restart: on-failure
+    restart: on-failure:3
 
   # Step 4. A separate process from spark-job on purpose: the serving layer can be
   # restarted or fall behind without putting the archive at risk. Mongo is a view that
@@ -158,8 +173,20 @@ services:
       SPARK_LOG_LEVEL: WARN
     volumes:
       - ./data:/app/data
+    # Spark writes shuffle spill and scratch to /tmp. Without this it goes to the
+    # CONTAINER'S WRITABLE LAYER -- invisible to `du` on ./data and to `docker volume ls`,
+    # and unbounded. A crash-looping job once put 127GB there and filled a 413GB disk.
+    #
+    # tmpfs makes it RAM-backed, hard-capped, and discarded when the container stops.
+    # Exceeding 2g fails the job loudly instead of silently eating the disk, which is
+    # the right way round. Check with `docker ps -a --size`, not just `du`.
+    tmpfs:
+      - /tmp:size=2g
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     command: ["stream-serving"]
-    restart: on-failure
+    restart: on-failure:3
 
 volumes:
   kafka-data:
