@@ -105,7 +105,7 @@ def flag_quality(observations: DataFrame) -> DataFrame:
     """
     return observations.withColumn(
         "quality_flag",
-        F.when(~F.col("temp_c").between(*VALID_RANGES["temp_c"]), "temp_c")
+        F.when(~F.col("temp_c").between(*VALID_RANGES["temp_c"]), "temp_c_out_of_range")
         .when(
             ~F.col("humidity_pct").between(*VALID_RANGES["humidity_pct"]),
             "humidity_pct_out_of_range",
@@ -117,6 +117,10 @@ def flag_quality(observations: DataFrame) -> DataFrame:
         .when(
             ~F.col("pressure_hpa").between(*VALID_RANGES["pressure_hpa"]),
             "pressure_hpa_out_of_range",
+        )
+        .when(
+            ~F.col("precip_mm").between(*VALID_RANGES["precip_mm"]),
+            "precip_mm_out_of_range",
         )
         .otherwise(None),
     ).withColumn("is_valid", F.col("quality_flag").isNull())
@@ -153,11 +157,21 @@ def daily_metrics(silver: DataFrame) -> DataFrame:
       - ``F.round(..., 1)`` on the percentage.
     """
     valid_temp = F.when(F.col("is_valid"), F.col("temp_c"))
-    valid_wind = F.when(F.col("is_valid"), F.col("wind_ms"))
-    valid_temp = F.when(F.col("is_valid"), F.col("temp_c"))
-    return silver.groupBy("station_id", "dt").agg(
-        F.min(valid_temp).alias("min_temp_c"),
-        F.max(valid_temp).alias("max_temp_c"),
-        F.avg(valid_temp).alias("avg_temp_c"),
-        F.max(),
+    valid_wind = F.when(F.col("is_valid"), F.col("wind_speed_ms"))
+    valid_precip = F.when(F.col("is_valid"), F.col("precip_mm"))
+
+    return (
+        silver.groupBy("station_id", "dt")
+        .agg(
+            F.min(valid_temp).alias("min_temp_c"),
+            F.max(valid_temp).alias("max_temp_c"),
+            F.avg(valid_temp).alias("avg_temp_c"),
+            F.max(valid_wind).alias("max_wind_ms"),
+            F.sum(valid_precip).alias("total_precip_mm"),
+            F.count("*").alias("reading_count"),
+            F.sum(F.col("is_valid").cast("int")).alias("valid_count"),
+        )
+        .withColumn(
+            "completeness_pct", F.round(F.col("valid_count") / F.col("reading_count") * 100, 1)
+        )
     )
