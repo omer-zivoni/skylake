@@ -92,7 +92,7 @@ def check_unique_key(gold: DataFrame) -> CheckResult:
     uniqs = gold.select(F.col("station_id"), F.col("dt")).distinct().count()
     total = gold.count()
     return CheckResult(
-        name="no_dups",
+        name="unique_key",
         passed=total - uniqs == 0,
         severity=ERROR,
         detail=f"{total - uniqs} row(s) are duplicates of other row(s)",
@@ -114,7 +114,7 @@ def check_temperature_ordering(gold: DataFrame) -> CheckResult:
         (F.col("avg_temp_c") < F.col("min_temp_c")) | (F.col("max_temp_c") < F.col("avg_temp_c"))
     ).count()
     return CheckResult(
-        name="no_temp_misorder",
+        name="temperature_ordering",
         passed=temp_misorder == 0,
         severity=ERROR,
         detail=f"{temp_misorder} row(s) temperature misorder",
@@ -131,7 +131,28 @@ def check_completeness(gold: DataFrame, minimum_pct: float = MIN_COMPLETENESS_PC
     ``detail`` should name the worst offender. "2 stations below 95%" prompts a second
     question; "IL-EIL-01 at 31.2% (2 stations below 95%)" does not.
     """
-    raise NotImplementedError("Step 6: implement check_completeness")
+    low_cmp_pct = gold.filter(F.col("completeness_pct") < minimum_pct)
+    worst = (
+        low_cmp_pct.orderBy(F.col("completeness_pct").asc())
+        .select("station_id", "completeness_pct")
+        .first()
+    )
+    low_cmp_pct_cnt = low_cmp_pct.count()
+
+    if worst is None:
+        detail = f"all stations at or above {minimum_pct}%"
+    else:
+        worst_station, worst_pct = worst
+        detail = (
+            f"{worst_station} at {worst_pct}% ({low_cmp_pct_cnt} station(s) below {minimum_pct}%)"
+        )
+
+    return CheckResult(
+        name="completeness",
+        passed=low_cmp_pct_cnt == 0,
+        severity=ERROR,
+        detail=detail,
+    )
 
 
 def check_volume_change(
