@@ -1,0 +1,141 @@
+"""Data-quality checks on the gold table, and the gate that decides what publishes.
+
+Hand-written rather than Great Expectations, deliberately — see docs/DECISIONS.md §9.
+Eighty lines you can explain line by line beat a framework you cannot.
+
+**A check is not a test.** A test asks "is this code correct?" and runs in CI against
+fixtures. A check asks "is *today's data* correct?" and runs in production against data
+nobody has seen. The code can be perfect and the check still fire, because a sensor
+froze or an upstream team changed a unit. That difference is why checks record their
+results rather than just passing or failing: the history is the signal.
+
+**Severity decides policy, not importance.**
+
+    ERROR  the number would be misleading if published. Refuse, keep the last known
+           good, and make someone look.
+    WARN   something changed that a human should see, but publishing is still better
+           than a gap in the series.
+
+Getting that split right is most of the work. Make everything an ERROR and the gate
+fires so often it gets disabled; make everything a WARN and it is decoration.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
+
+ERROR = "error"
+WARN = "warn"
+
+#: Below this, a day's numbers are not worth publishing: too much of the input was
+#: unusable for an average to mean anything. The chaos injector corrupts ~2%, so healthy
+#: days land near 98% and this fires only on a genuine problem.
+MIN_COMPLETENESS_PCT = 95.0
+
+#: Day-over-day change in reading volume beyond this is suspicious — a station dropping
+#: out, a producer misconfigured, a backfill run against the wrong date. A WARN, because
+#: stations legitimately go offline and a gap in the series helps nobody.
+MAX_VOLUME_CHANGE_PCT = 50.0
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """One check, one verdict, and enough context to act on it."""
+
+    name: str
+    passed: bool
+    severity: str
+    detail: str
+
+    @property
+    def blocking(self) -> bool:
+        return not self.passed and self.severity == ERROR
+
+    def __str__(self) -> str:
+        mark = "PASS" if self.passed else self.severity.upper()
+        return f"[{mark:5}] {self.name}: {self.detail}"
+
+
+def check_no_null_keys(gold: DataFrame) -> CheckResult:
+    """``station_id`` and ``dt`` identify a row. Neither may be null.
+
+    Worked example — the other checks follow this shape: measure, compare, return a
+    ``CheckResult`` whose ``detail`` says what was actually observed.
+
+    ``detail`` matters as much as ``passed``. "check failed" sends someone to read the
+    code; "3 rows have a null station_id" sends them to the data.
+    """
+    nulls = gold.filter(F.col("station_id").isNull() | F.col("dt").isNull()).count()
+    return CheckResult(
+        name="no_null_keys",
+        passed=nulls == 0,
+        severity=ERROR,
+        detail=f"{nulls} row(s) with a null station_id or dt",
+    )
+
+
+def check_unique_key(gold: DataFrame) -> CheckResult:
+    """One row per (station_id, dt). Severity ERROR.
+
+    Gold is keyed on that pair, and `metrics_daily` in Mongo has a unique index on it.
+    A duplicate here means the upsert would silently overwrite rather than insert, so
+    one of the two rows would vanish without anything reporting it.
+
+    Hints:
+      - total rows versus ``.select(...).distinct().count()``.
+      - Gather both in **one** action if you can — see INCIDENTS §3 for why two counts
+        over the same DataFrame is a habit worth breaking.
+    """
+    raise NotImplementedError("Step 6: implement check_unique_key")
+
+
+def check_temperature_ordering(gold: DataFrame) -> CheckResult:
+    """``min_temp_c <= avg_temp_c <= max_temp_c`` on every row. Severity ERROR.
+
+    A business invariant that cannot fail unless something upstream is genuinely broken
+    — a mis-aliased aggregate, a bad join, a column swapped during a refactor. Cheap to
+    check and it would have caught two of the bugs already in INCIDENTS.
+
+    Mind the nulls. A station whose readings were all invalid has null aggregates, and
+    null comparisons are null, not false. Such a row is not a violation; excluding it
+    deliberately is different from excluding it by accident.
+    """
+    raise NotImplementedError("Step 6: implement check_temperature_ordering")
+
+
+def check_completeness(gold: DataFrame, minimum_pct: float = MIN_COMPLETENESS_PCT) -> CheckResult:
+    """No station below ``minimum_pct`` usable readings. Severity ERROR.
+
+    This is the check that makes gold's exclusions honest. The aggregates already drop
+    invalid readings; without this, a station could report 10% usable data and its daily
+    average would publish looking exactly as authoritative as a healthy one.
+
+    ``detail`` should name the worst offender. "2 stations below 95%" prompts a second
+    question; "IL-EIL-01 at 31.2% (2 stations below 95%)" does not.
+    """
+    raise NotImplementedError("Step 6: implement check_completeness")
+
+
+def check_volume_change(
+    gold: DataFrame,
+    previous: DataFrame | None,
+    max_change_pct: float = MAX_VOLUME_CHANGE_PCT,
+) -> CheckResult:
+    """Total readings within ``max_change_pct`` of the previous day. Severity **WARN**.
+
+    Catches what range checks cannot: a station that stopped reporting, a producer
+    pointed at the wrong topic, a backfill run against a date with no data. Every
+    individual row can be perfectly valid while half of them are missing.
+
+    WARN rather than ERROR, and the reasoning is the interesting part. A volume swing is
+    often legitimate — a station goes offline for maintenance, a day is reprocessed. A
+    gap in the published series helps nobody, so this informs rather than blocks. The
+    opposite call is defensible; what is not defensible is making the call by accident.
+
+    ``previous`` is None for the first day ever processed. Nothing to compare against is
+    not a failure — pass, and say why.
+    """
+    raise NotImplementedError("Step 6: implement check_volume_change")

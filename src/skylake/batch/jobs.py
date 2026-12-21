@@ -14,9 +14,10 @@ batch is correct, and the batch wins.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from pymongo.errors import PyMongoError
+from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -24,6 +25,7 @@ from skylake.batch.transforms import daily_metrics, deduplicate, flag_quality
 from skylake.common import spark as spark_common
 from skylake.common.mongo import DATABASE, mongo_client
 from skylake.ingest.stations import STATIONS
+from skylake.quality.runner import gate
 
 METRICS_DAILY = "metrics_daily"
 
@@ -110,14 +112,43 @@ def build_silver(spark: SparkSession, day: date) -> int:
 
 
 def build_gold(spark: SparkSession, day: date) -> int:
-    """silver -> gold for one day, and into Mongo. Returns the row count written."""
+    """silver -> gold for one day, gated, then into Mongo.
+
+    Returns the row count written, or 0 if the quality gate refused to publish.
+
+    The gate sits between computing gold and writing it, which is the only position
+    where it can actually prevent anything. Run it after the write and it is a dashboard;
+    run it before and it is a gate. Because the writer uses ``replaceWhere``, refusing
+    to write leaves the previous version of that partition in place — downstream keeps
+    serving the last known good answer rather than today's wrong one.
+    """
     gold = daily_metrics(_read_day(spark, spark_common.silver_path(), day))
     gold.cache()
     count = gold.count()
+
+    if not gate(gold, _previous_gold(spark, day), day):
+        gold.unpersist()
+        return 0
+
     _write_day(gold, spark_common.gold_path(), day)
     _publish(gold)
     gold.unpersist()
     return count
+
+
+def _previous_gold(spark: SparkSession, day: date) -> DataFrame | None:
+    """Yesterday's published gold, for the volume comparison. None if there is none.
+
+    Read from the *table*, not recomputed, because the comparison is against what was
+    actually published. A day that the gate blocked is absent here, which is correct:
+    comparing today against a day that never shipped would compare it to nothing.
+    """
+    previous_day = day - timedelta(days=1)
+    try:
+        rows = _read_day(spark, spark_common.gold_path(), previous_day)
+        return rows if rows.take(1) else None
+    except AnalysisException:
+        return None  # the table does not exist yet -- the first day ever processed
 
 
 def _publish(gold: DataFrame) -> None:
@@ -165,5 +196,6 @@ def run(day: date) -> None:
     spark = spark_common.build_session(f"skylake-batch-{day.isoformat()}")
     print(f"=== rebuilding {day.isoformat()} ===")
     print(f"silver: {build_silver(spark, day)} rows")
-    print(f"gold  : {build_gold(spark, day)} rows")
+    written = build_gold(spark, day)
+    print(f"gold  : {written} rows" if written else "gold  : not published (gate blocked)")
     spark.stop()

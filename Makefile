@@ -108,6 +108,10 @@ gold:  ## Show the gold daily metrics
 verify-backfill:  ## Corrupt a day, re-run the backfill, prove it heals
 	bash scripts/verify_backfill.sh
 
+dq:  ## Show the quality-gate history
+	docker compose exec -T mongo mongosh skylake --quiet --eval \
+		'db.dq_runs.find().sort({dt:-1}).limit(5).forEach(d => { print("=== " + d.dt + (d.published ? "  PUBLISHED" : "  BLOCKED")); d.checks.forEach(c => print("   " + (c.passed ? "pass " : c.severity.toUpperCase() + " ") + c.name + ": " + c.detail)) })'
+
 dlq:  ## Show what is sitting in the dead-letter topic
 	docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
 		--bootstrap-server kafka:9092 --topic weather.obs.dlq \
