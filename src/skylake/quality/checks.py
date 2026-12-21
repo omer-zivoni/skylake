@@ -89,7 +89,14 @@ def check_unique_key(gold: DataFrame) -> CheckResult:
       - Gather both in **one** action if you can — see INCIDENTS §3 for why two counts
         over the same DataFrame is a habit worth breaking.
     """
-    raise NotImplementedError("Step 6: implement check_unique_key")
+    uniqs = gold.select(F.col("station_id"), F.col("dt")).distinct().count()
+    total = gold.count()
+    return CheckResult(
+        name="no_dups",
+        passed=total - uniqs == 0,
+        severity=ERROR,
+        detail=f"{total - uniqs} row(s) are duplicates of other row(s)",
+    )
 
 
 def check_temperature_ordering(gold: DataFrame) -> CheckResult:
@@ -103,7 +110,15 @@ def check_temperature_ordering(gold: DataFrame) -> CheckResult:
     null comparisons are null, not false. Such a row is not a violation; excluding it
     deliberately is different from excluding it by accident.
     """
-    raise NotImplementedError("Step 6: implement check_temperature_ordering")
+    temp_misorder = gold.filter(
+        (F.col("avg_temp_c") < F.col("min_temp_c")) | (F.col("max_temp_c") < F.col("avg_temp_c"))
+    ).count()
+    return CheckResult(
+        name="no_temp_misorder",
+        passed=temp_misorder == 0,
+        severity=ERROR,
+        detail=f"{temp_misorder} row(s) temperature misorder",
+    )
 
 
 def check_completeness(gold: DataFrame, minimum_pct: float = MIN_COMPLETENESS_PCT) -> CheckResult:
