@@ -174,4 +174,28 @@ def check_volume_change(
     ``previous`` is None for the first day ever processed. Nothing to compare against is
     not a failure — pass, and say why.
     """
-    raise NotImplementedError("Step 6: implement check_volume_change")
+    if previous is None:
+        return CheckResult(
+            name="volume_change",
+            passed=True,
+            severity=WARN,
+            detail="No previous data",
+        )
+    curr_cnt = gold.agg(F.sum("reading_count")).first()[0] or 0
+    prev_cnt = previous.agg(F.sum("reading_count")).first()[0] or 0
+
+    if prev_cnt == 0:
+        return CheckResult(
+            name="volume_change",
+            passed=True,
+            severity=WARN,
+            detail="previous day had no readings; nothing to compare",
+        )
+
+    vol_changed = 100 * (curr_cnt - prev_cnt) / prev_cnt
+    return CheckResult(
+        name="volume_change",
+        passed=abs(vol_changed) <= max_change_pct,
+        severity=WARN,
+        detail=f"{curr_cnt} readings vs {prev_cnt} yesterday ({vol_changed:+.1f}%)",
+    )
