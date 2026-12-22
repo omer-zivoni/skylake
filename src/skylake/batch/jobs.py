@@ -198,4 +198,12 @@ def run(day: date) -> None:
     print(f"silver: {build_silver(spark, day)} rows")
     written = build_gold(spark, day)
     print(f"gold  : {written} rows" if written else "gold  : not published (gate blocked)")
-    spark.stop()
+    # Deliberately does NOT stop the session.
+    #
+    # build_session uses getOrCreate, so in any process that already has one -- the
+    # end-to-end suite, a notebook, a future orchestrator running two days in a row --
+    # this would destroy a session it did not create, and every later job would fail
+    # with "No active or default Spark session found".
+    #
+    # Whoever created the session closes it. From the CLI that is the interpreter
+    # exiting, which tears down the JVM anyway.

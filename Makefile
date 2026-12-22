@@ -58,7 +58,10 @@ explore:  ## Interactive REPL with Spark and sample data pre-loaded (fast, no Ka
 peek:  ## Same REPL, but with the Kafka jars so topic() reads the real broker
 	EXPLORE_KAFKA=1 $(PY) -i scripts/explore.py
 
-test-all:  ## Everything
+test-e2e:  ## End-to-end against real Kafka + Mongo containers (~4 minutes)
+	$(PY) -m pytest tests/e2e -v
+
+test-all:  ## Everything, including the container suite
 	$(PY) -m pytest tests
 
 stream:  ## Run the bronze streaming job against the live topic

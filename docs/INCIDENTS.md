@@ -312,7 +312,89 @@ evidence.
 Worth asking of any new assertion: *what would have to be true for this to fail?* If the
 answer is "nothing reachable from here", the assertion is decoration.
 
-## 7. Two specification bugs, found before they cost anyone time
+## 7. A function that stopped a Spark session it did not create
+
+**Severity:** invisible until the pipeline ran twice in one process
+
+### Symptom
+
+Every end-to-end test errored with:
+
+```
+java.lang.IllegalStateException: No active or default Spark session found
+```
+
+The bronze job and the serving job had both run successfully. Only the batch job, and
+everything after it, failed.
+
+### Root cause
+
+`batch.jobs.run()` ended with `spark.stop()`. Combined with `build_session`, which uses
+`getOrCreate()`, that means the function **adopted the caller's session and then
+destroyed it**. In the test, the session belonged to a module-scoped fixture; every
+assertion that came after the batch job was reading from a dead session.
+
+Invisible from the CLI, because `skylake batch --date ...` runs one job and then the
+interpreter exits, taking the JVM with it. The bug only exists when something runs two
+jobs in one process — which is exactly what an end-to-end test does, and what any
+future orchestrator would do.
+
+### Fix
+
+Delete the `stop()`. Whoever created the session closes it; from the CLI that is the
+interpreter exiting.
+
+### Lesson
+
+**`getOrCreate` means you may not own what you were handed.** Acquiring a shared
+resource and releasing it unconditionally is the same error as a library closing a file
+handle it was passed. Free what you allocated — nothing else.
+
+The reason this surfaced in Step 7 and not Step 5 is that it is a *composition* bug: the
+function was correct alone and wrong in sequence. Unit tests exercise functions alone
+almost by definition, which is the gap integration tests exist to cover.
+
+---
+
+## 8. A test fixture made two fault categories overlap
+
+**Severity:** none — but it looked like a de-duplication bug
+
+### Symptom
+
+End to end, `bronze − silver` came to 13 where the fixture had injected 11 duplicate
+pairs. Two rows too many had been removed, which reads as de-duplication eating real
+data — the exact failure mode of INCIDENTS §2.
+
+### Root cause
+
+Not the pipeline. The fixture emitted one reading per station per **minute**, and the
+`late_event` fault shifts `observed_at` back by exactly **45 minutes**. On a one-minute
+grid a late record from minute 50 lands precisely on the genuine reading from minute 5:
+same station, same event time, therefore the same de-duplication key.
+
+De-duplication merged them, correctly. Under a `(station_id, observed_at)` key those two
+records *are* the same observation.
+
+### Fix
+
+The fixture now spaces readings 70 seconds apart. 2700 is not divisible by 70, so a
+shifted record can never coincide with another reading and each fault stays
+independently measurable.
+
+### Lesson
+
+Worth separating two things here. The fixture was fixed so the arithmetic stays legible
+— but the underlying coupling is **real, and it does not go away in production**. Real
+stations report on a fixed grid, so a replayed or late-arriving record genuinely is a
+duplicate under an event-time key, and no amount of care in the pipeline distinguishes
+them. "Late" and "duplicate" are not independent categories; the fixture simply stopped
+pretending otherwise.
+
+The near-miss is the interesting part: the evidence pointed at the most expensive bug
+this project has already had, and the cause was two lines of test setup.
+
+## 9. Two specification bugs, found before they cost anyone time
 
 **Severity:** none — caught by process
 
@@ -346,9 +428,11 @@ finds the tests' own bugs.
 | 4. Stale image | yes — but a *plausible* failure | the numbers looked explicable |
 | 5. DLQ race | no | reading the code |
 | 6. Vacuous assertion | no — it *passed* | noticing OTHER_ROWS was 0 |
-| 7. Spec bugs | yes, once executed | running the spec |
+| 7. Stopped a shared session | yes, loudly | running two jobs in one process |
+| 8. Fixture fault overlap | no — looked like a real bug | counts off by exactly two |
+| 9. Spec bugs | yes, once executed | running the spec |
 
-Six of seven produced no error at the moment they were introduced. The one defence that
+Seven of nine produced no error at the moment they were introduced. The one defence that
 worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second
 implementation. Tests verify a function against your understanding of it. Only an
