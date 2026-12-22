@@ -205,11 +205,26 @@ executed.
 
 The script now runs `docker compose build` before anything else.
 
+### It happened again (Step 6)
+
+`make batch` had no rebuild, so the first run after the quality gate was written printed
+**no gate output at all** — the container executed a `build_gold` from an image that
+predated the `quality` package. Less costly this time only because the absence of output
+was obviously wrong, rather than plausibly wrong.
+
+`make batch`, `make bronze` and `make gold` now all rebuild first. Every target that
+runs application code in a container needs it; the lesson did not generalise the first
+time because it was applied to one script instead of to the category.
+
 ### Lesson
 
 **A verification script that can test a stale build is worse than no script**, because
 it produces wrong answers with the same authority as right ones. Thirty seconds of
 rebuild is the price of the result meaning something.
+
+And the second-order lesson, learned by repeating it: **fix the class, not the
+instance.** The first fix patched one script. The hole was "any target that runs the app
+image without rebuilding", and there were four of them.
 
 ---
 

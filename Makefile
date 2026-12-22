@@ -66,6 +66,7 @@ stream:  ## Run the bronze streaming job against the live topic
 	docker compose logs -f spark-job
 
 bronze:  ## Show what has landed in the bronze table
+	@docker compose build spark-job >/dev/null
 	docker compose run --rm --entrypoint python spark-job -c "\
 	from skylake.common.spark import build_session, bronze_path; \
 	s = build_session('inspect-bronze'); \
@@ -95,11 +96,18 @@ metrics:  ## Show the most recent 5-minute windows
 	docker compose exec -T mongo mongosh skylake --quiet --eval \
 		'db.metrics_5min.find().sort({window_start:-1}).limit(10).forEach(d => print(d.station_id, d.window_start.toISOString(), "avg", d.avg_temp_c.toFixed(1), "n=" + d.reading_count))'
 
+# Rebuilds the image first, every time. `docker compose run` otherwise reuses whatever
+# was last built, and the container silently executes old code -- which has now misled
+# us twice: INCIDENTS 4 (a confident FAIL from the pre-DLQ build) and again when the
+# quality gate printed nothing because the image predated the quality package. Thirty
+# seconds of rebuild is the price of the output describing the code on disk.
 batch:  ## Rebuild one day end to end: make batch DATE=2026-12-19
 	@test -n "$(DATE)" || (echo 'usage: make batch DATE=YYYY-MM-DD' && exit 1)
+	docker compose build spark-job
 	docker compose run --rm spark-job batch --date $(DATE)
 
 gold:  ## Show the gold daily metrics
+	@docker compose build spark-job >/dev/null
 	docker compose run --rm --entrypoint python spark-job -c "\
 	from skylake.common.spark import build_session, gold_path; \
 	s = build_session('inspect-gold'); \
