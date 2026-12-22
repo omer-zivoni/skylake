@@ -116,6 +116,11 @@ gold:  ## Show the gold daily metrics
 	s = build_session('inspect-gold'); \
 	s.read.format('delta').load(gold_path()).orderBy('dt','station_id').show(20, truncate=False)"
 
+reconcile:  ## Speed layer vs batch layer for one day: make reconcile DATE=2026-12-19
+	@test -n "$(DATE)" || (echo 'usage: make reconcile DATE=YYYY-MM-DD' && exit 1)
+	docker compose build spark-job
+	docker compose run --rm spark-job reconcile --date $(DATE)
+
 verify-backfill:  ## Corrupt a day, re-run the backfill, prove it heals
 	bash scripts/verify_backfill.sh
 

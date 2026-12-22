@@ -1,0 +1,141 @@
+"""Comparing what the speed layer saw against what the batch layer computed.
+
+The end-to-end suite asserts that the two layers *differ*. This answers the harder
+question: **by how much, for which station, and in which direction** — every day,
+without a test run.
+
+Two layers over one source should not agree, and the ways they disagree are known:
+
+    batch ahead of speed    late records. The 10-minute watermark dropped them; bronze
+                            kept them, so the batch layer counted them. The expected
+                            direction, and the reason two layers exist.
+
+    speed ahead of batch    duplicates. The speed layer counts both copies of a
+                            re-sent message; silver collapses them to one.
+
+    only in batch           a station that reported nothing inside any closed window —
+                            or whose windows have not closed yet.
+
+    only in speed           a station the batch layer never wrote. Much more alarming:
+                            gold is the authoritative copy, so an absence here is a
+                            missing partition or a gate that blocked.
+
+A reconciliation that only reported "they differ by 3%" would be useless. The sign and
+the per-station breakdown are the signal; the magnitude alone is noise.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta, timezone
+
+from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
+
+
+def reconcile(speed: DataFrame, batch: DataFrame) -> DataFrame:
+    """Compare the two layers per (station_id, dt).
+
+    INPUT ``speed``  — ``station_id``, ``dt``, ``speed_readings``
+    INPUT ``batch``  — gold-shaped: ``station_id``, ``dt``, ``reading_count``, …
+
+    OUTPUT — one row per (station_id, dt) appearing in **either** side::
+
+        station_id       STRING
+        dt               DATE
+        speed_readings   BIGINT   0 when the speed layer has nothing for that key
+        batch_readings   BIGINT   0 when the batch layer has nothing
+        difference       BIGINT   batch_readings - speed_readings
+        pct_difference   DOUBLE   100 * difference / batch_readings, 1 d.p.
+
+    **Full outer join, not inner.** A station present on one side and absent from the
+    other is the single most interesting row this function can produce, and an inner
+    join silently deletes exactly those rows. The reconciliation would then be most
+    confident precisely when something was most wrong.
+
+    **Zeros, not nulls.** After an outer join the missing side is null, and null
+    arithmetic yields null — so `difference` would be null for the rows that matter
+    most, and any downstream sort or threshold would skip them. "The speed layer saw
+    none" is the number zero, and it should say so.
+
+    ``difference`` is signed, and the sign is the diagnosis: positive means the batch
+    layer counted more (late records recovered — expected), negative means the speed
+    layer counted more (duplicates the batch layer collapsed).
+
+    Hints:
+      - ``speed.join(batch, on=["station_id", "dt"], how="full_outer")`` keys on both
+        columns, so the join columns are merged rather than duplicated.
+      - ``F.coalesce(F.col("x"), F.lit(0))`` turns an absent side into zero.
+      - Guard the percentage: ``batch_readings`` can legitimately be 0, and dividing by
+        it raises nothing in Spark — it silently yields null or infinity, which is
+        worse. ``F.when(...)`` around it.
+    """
+    raise NotImplementedError("Step 7: implement reconcile")
+
+
+# --- plumbing: getting the two sides, and reporting the result --------------------
+
+
+def speed_daily(spark, day) -> DataFrame:
+    """Roll ``metrics_5min`` up from windows to a day, per station.
+
+    Read back out of Mongo rather than recomputed from bronze. Recomputing would
+    compare the batch layer against *a second batch computation* and agree by
+    construction — the comparison is only meaningful against what the speed layer
+    actually published and is actually serving.
+    """
+    from skylake.common.mongo import DATABASE, METRICS_5MIN, mongo_client
+
+    start = datetime.combine(day, time.min, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+
+    with mongo_client() as client:
+        windows = list(
+            client[DATABASE][METRICS_5MIN].find(
+                {"window_start": {"$gte": start, "$lt": end}},
+                {"_id": 0, "station_id": 1, "reading_count": 1},
+            )
+        )
+
+    totals: dict[str, int] = {}
+    for window in windows:
+        totals[window["station_id"]] = totals.get(window["station_id"], 0) + window["reading_count"]
+
+    rows = [(station, day, count) for station, count in sorted(totals.items())]
+    return spark.createDataFrame(rows, "station_id STRING, dt DATE, speed_readings BIGINT")
+
+
+def report(result: DataFrame) -> None:
+    """Print the reconciliation, worst disagreement first."""
+    rows = result.orderBy(F.abs(F.col("difference")).desc()).collect()
+    if not rows:
+        print("  nothing to reconcile: neither layer has data for this day")
+        return
+
+    print(f"  {'station':<12}{'speed':>9}{'batch':>9}{'diff':>8}{'pct':>9}")
+    for row in rows:
+        pct = "-" if row["pct_difference"] is None else f"{row['pct_difference']:+.1f}%"
+        print(
+            f"  {row['station_id']:<12}{row['speed_readings']:>9}"
+            f"{row['batch_readings']:>9}{row['difference']:>+8}{pct:>9}"
+        )
+
+    total = sum(row["difference"] for row in rows)
+    ahead = sum(1 for row in rows if row["difference"] > 0)
+    behind = sum(1 for row in rows if row["difference"] < 0)
+    print(
+        f"\n  {ahead} station(s) where batch counted more (late records recovered), "
+        f"{behind} where the speed layer counted more (duplicates collapsed), "
+        f"net {total:+d} readings."
+    )
+
+
+def run(day) -> None:
+    """Entry point for ``skylake reconcile --date``."""
+    from skylake.common import spark as spark_common
+
+    spark = spark_common.build_session(f"skylake-reconcile-{day.isoformat()}")
+    gold = (
+        spark.read.format("delta").load(spark_common.gold_path()).filter(F.col("dt") == F.lit(day))
+    )
+    print(f"=== reconciling {day.isoformat()}: speed layer vs batch layer ===")
+    report(reconcile(speed_daily(spark, day), gold))

@@ -52,6 +52,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="the day to rebuild, YYYY-MM-DD. Re-running is safe and idempotent.",
     )
 
+    recon = sub.add_parser(
+        "reconcile", help="compare the speed layer against the batch layer for one day"
+    )
+    recon.add_argument("--date", required=True, help="the day to reconcile, YYYY-MM-DD")
+
     return parser
 
 
@@ -94,6 +99,14 @@ def main(argv: list[str] | None = None) -> int:
         from skylake.batch import jobs
 
         jobs.run(_date.fromisoformat(args.date))
+        return 0
+
+    if args.command == "reconcile":
+        from datetime import date as _date
+
+        from skylake.batch import reconcile as reconcile_job
+
+        reconcile_job.run(_date.fromisoformat(args.date))
         return 0
 
     raise AssertionError(f"unhandled command: {args.command}")
