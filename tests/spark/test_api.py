@@ -74,7 +74,10 @@ def test_the_root_is_not_a_404(client):
     is a confusing answer from a service that is working."""
     body = client.get("/").json()
     assert body["service"] == "SkyLake"
-    assert "/stations/{id}/daily" in body["endpoints"]
+    # Matched by prefix: the index documents query parameters alongside the path, and
+    # an exact-match assertion would break every time one is added.
+    assert any(path.startswith("/stations/{id}/daily") for path in body["endpoints"])
+    assert body["docs"] == "/docs"
 
 
 # --- the station dimension --------------------------------------------------------
