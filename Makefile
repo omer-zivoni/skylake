@@ -117,7 +117,7 @@ gold:  ## Show the gold daily metrics
 	s.read.format('delta').load(gold_path()).orderBy('dt','station_id').show(20, truncate=False)"
 
 query:  ## Ask the lakehouse a question with DuckDB: make query [SQL="select ..."]
-	@$(PY) -c "from skylake.query.duck import run; run(${SQL:+'''$(SQL)'''})"
+	@SKYLAKE_SQL="$(SQL)" $(PY) -m skylake.query.duck
 
 benchmark:  ## The same question through DuckDB and Spark, timed
 	@$(PY) scripts/benchmark.py

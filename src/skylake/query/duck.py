@@ -93,3 +93,15 @@ def run(sql: str | None = None, data_dir: str | None = None) -> None:
         except duckdb.Error as exc:
             # A layer that has not been built yet is not an error worth stopping for.
             print(f"  (skipped: {str(exc).splitlines()[0]})")
+
+
+if __name__ == "__main__":
+    # Entry point for `make query`.
+    #
+    # The SQL arrives through the environment rather than as an argument, for two
+    # reasons. Make does not export its variables to the shell, so a `${SQL:+...}`
+    # expansion inside a recipe silently sees nothing -- the first version of this
+    # target accepted a query and quietly ran the examples instead. And embedding
+    # user SQL in a `python -c` string breaks the moment the query contains a quote,
+    # which is most interesting queries.
+    run(os.environ.get("SKYLAKE_SQL") or None)
