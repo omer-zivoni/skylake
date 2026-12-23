@@ -119,6 +119,15 @@ gold:  ## Show the gold daily metrics
 query:  ## Ask the lakehouse a question with DuckDB: make query [SQL="select ..."]
 	@SKYLAKE_SQL="$(SQL)" $(PY) -m skylake.query.duck
 
+api:  ## Run the read API on http://localhost:8000 (docs at /docs)
+	docker compose up -d --build api
+	@echo "api:  http://localhost:8000/docs"
+	docker compose logs -f api
+
+dashboard:  ## Run the Streamlit dashboard on http://localhost:8501
+	$(PY) -m pip install -q 'streamlit>=1.40,<2' 'pandas>=2.0,<3'
+	$(PY) -m streamlit run src/skylake/serving/dashboard.py
+
 benchmark:  ## The same question through DuckDB and Spark, timed
 	@$(PY) scripts/benchmark.py
 

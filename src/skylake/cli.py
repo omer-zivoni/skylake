@@ -57,6 +57,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     recon.add_argument("--date", required=True, help="the day to reconcile, YYYY-MM-DD")
 
+    sub.add_parser("serve", help="the read API (FastAPI over DuckDB + Mongo)")
+
     return parser
 
 
@@ -107,6 +109,12 @@ def main(argv: list[str] | None = None) -> int:
         from skylake.batch import reconcile as reconcile_job
 
         reconcile_job.run(_date.fromisoformat(args.date))
+        return 0
+
+    if args.command == "serve":
+        from skylake.serving import api
+
+        api.run()
         return 0
 
     raise AssertionError(f"unhandled command: {args.command}")

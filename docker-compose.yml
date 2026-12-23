@@ -203,6 +203,31 @@ services:
     command: ["stream-serving"]
     restart: on-failure:3
 
+  # Step 8. The read API: DuckDB for history, Mongo for live state, Spark for neither.
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: skylake-app:latest
+    container_name: skylake-api
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      SKYLAKE_DATA_DIR: /app/data
+    ports:
+      - "8000:8000"
+    volumes:
+      # Read-only: the API has no business writing to the lake, and saying so in the
+      # mount means a bug cannot.
+      - ./data:/app/data:ro
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    command: ["serve"]
+    restart: on-failure:3
+
 volumes:
   kafka-data:
   mongo-data:

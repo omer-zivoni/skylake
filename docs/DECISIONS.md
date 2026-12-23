@@ -243,6 +243,52 @@ DuckDB, Pandas or an Iceberg migration could be pointed at those files tomorrow.
 them produces `Data source delta does not support streamed writing`, which does not
 mention the real cause. The log also accumulates: Step 10 adds `OPTIMIZE` and `VACUUM`.
 
+### Three stores, and which one answers which question
+
+**Decision.** The read API serves live state from **Mongo** and history from **DuckDB**.
+Spark serves nothing.
+
+**Why.** The split follows the shape of the question, not convenience:
+
+| Question | Store | Because |
+|---|---|---|
+| "what is station X doing now?" | Mongo | `_id` is the station, so it is a primary-key lookup |
+| "how has it behaved this hour?" | Mongo | small, indexed on (station, window), pre-aggregated |
+| "what did last month look like?" | DuckDB over gold | range scan, columnar, arithmetic over many rows |
+| "which days failed the gate?" | Mongo | `dq_runs` is a short, append-only log |
+
+Each is wrong for the other's job. Scanning a month of history in a document store is
+expensive and the documents are shaped for key lookups. Reading a Delta log to answer
+"what is the current temperature" costs tens of milliseconds to produce one row Mongo
+has indexed by primary key.
+
+**Spark is absent on purpose.** The Step 8 benchmark measured 13 seconds for a query
+DuckDB answers in 0.09 — a read API that started a JVM per request is not a trade-off,
+it is a mistake. Spark writes the tables; it does not read them for users.
+
+That three-way split — stream processor, analytical engine, serving store — is the shape
+most production data platforms actually have, and the reason this project has three.
+
+**Cost.** Two client libraries in one process, and two ways for a query to be wrong.
+Mitigated by `/health` reporting each backend separately rather than one boolean: Mongo
+being down means live readings are unavailable while history still works, and collapsing
+that into `{"ok": false}` tells an operator nothing about which half to look at.
+
+### The API mounts the lake read-only
+
+**Decision.** `./data:/app/data:ro` on the `api` service.
+
+**Why.** The API has no business writing to the lake, so saying so in the mount means a
+bug cannot. Verified rather than assumed:
+
+```
+$ docker compose exec api touch /app/data/CANARY
+touch: cannot touch '/app/data/CANARY': Read-only file system
+```
+
+A `delta_scan` is already read-only, so this guards against future carelessness rather
+than present behaviour — which is the point of a constraint that costs three characters.
+
 ### DuckDB for questions, Spark for the pipeline
 
 **Decision.** `make query` runs DuckDB in-process over the same Delta tables Spark

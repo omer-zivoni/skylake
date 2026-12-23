@@ -8,6 +8,9 @@ dependencies = [
     "requests>=2.32,<3",
     "pymongo>=4.10,<5",
     "duckdb>=1.1,<2",
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.32,<1",
+    "requests>=2.32,<3",
 ]
 
 [project.optional-dependencies]
@@ -18,10 +21,17 @@ spark = [
     "pyspark==3.5.3",
     "delta-spark==3.2.1",
 ]
+# Streamlit only matters for the dashboard container, so it stays out of the
+# default install -- it pulls in a large dependency tree nothing else needs.
+dashboard = [
+    "streamlit>=1.40,<2",
+    "pandas>=2.0,<3",
+]
 dev = [
     "pytest>=8.3,<9",
     "ruff>=0.8,<1",
     "testcontainers[kafka,mongodb]>=4.8,<5",
+    "httpx>=0.27,<1",
 ]
 
 [build-system]
