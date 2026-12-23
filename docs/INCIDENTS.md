@@ -453,7 +453,57 @@ Also worth stating: *the test suite cannot be the only oracle.* Here the entire 
 shared one systematic blind spot, because the thing that makes streaming testable is the
 same thing that hides this behaviour.
 
-## 10. Two specification bugs, found before they cost anyone time
+## 10. Two engines, two different averages
+
+**Severity:** none in the data — but the test asserting they agreed was wrong
+
+### Symptom
+
+Step 11 builds the gold table a second time, in SQL, and a dbt test compares the two row
+for row. First run: **10 of 16 rows differed.**
+
+### Diagnosis
+
+Every count matched. Every `min`, every `max`, every `completeness_pct` matched. Only
+`avg_temp_c`, and only in the last digit:
+
+```
+dbt   -5.118613138686134        spark   -5.1186131386861335
+dbt    3.284712553593656        spark    3.2847125535936588
+dbt   13.68582210492198         spark   13.68582210492196
+```
+
+### Root cause
+
+**IEEE 754 addition is not associative.** `(a + b) + c` and `a + (b + c)` differ in the
+last bits, and the two engines sum ~22,000 doubles in different orders — Spark
+partition-by-partition, DuckDB in its own vectorised order.
+
+Which aggregates are affected follows directly: `min` and `max` are order-independent
+and matched exactly; `completeness_pct` is rounded to one decimal and matched;
+`avg` and `sum` are order-dependent and did not.
+
+### Fix
+
+The test, not the models. Floating-point columns compare with a `1e-9` tolerance and a
+null-safe guard; integers and counts still compare exactly.
+
+The threshold is chosen from both sides: far tighter than any difference a real logic
+error could produce — a wrong filter moves an average by whole degrees — and far looser
+than accumulated rounding over tens of thousands of rows.
+
+### Lesson
+
+**Two engines will essentially never agree bit-for-bit on a floating-point aggregate.**
+An equivalence test that demands it fails for a reason having nothing to do with the
+logic it claims to check, and the most likely response to a test like that is to stop
+believing it.
+
+Worth noticing what *did* match: every integer, exactly, across 16 rows and two
+implementations. That is the part that would have caught a real disagreement, and it is
+why counts belong in an equivalence test even when the floats need slack.
+
+## 11. Two specification bugs, found before they cost anyone time
 
 **Severity:** none — caught by process
 
@@ -490,9 +540,10 @@ finds the tests' own bugs.
 | 7. Stopped a shared session | yes, loudly | running two jobs in one process |
 | 8. Fixture fault overlap | no — looked like a real bug | counts off by exactly two |
 | 9. Unflushed trailing windows | no | the reconciliation, on its first run |
-| 10. Spec bugs | yes, once executed | running the spec |
+| 10. Float summation order | the test failed, loudly | building the same table twice |
+| 11. Spec bugs | yes, once executed | running the spec |
 
-Eight of ten produced no error at the moment they were introduced. The one defence that
+Eight of eleven produced no error at the moment they were introduced. The one defence that
 worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second
 implementation. Tests verify a function against your understanding of it. Only an

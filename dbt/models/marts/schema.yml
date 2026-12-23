@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: daily_station_metrics
+    description: >
+      Daily metrics per station, computed in SQL. The same table
+      skylake.batch.transforms.daily_metrics produces in PySpark -- see
+      tests/assert_agrees_with_spark.sql, which fails on any difference.
+    columns:
+      - name: station_id
+        description: Which station.
+        tests: [not_null]
+      - name: dt
+        description: The observation date.
+        tests: [not_null]
+      - name: reading_count
+        description: >
+          Every silver row for that station and day, including the invalid ones. The
+          aggregates exclude them; this does not, so completeness_pct means something.
+        tests: [not_null]
+      - name: completeness_pct
+        description: 100 * valid_count / reading_count, to one decimal place.
+        tests: [not_null]

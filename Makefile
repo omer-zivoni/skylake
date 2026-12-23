@@ -149,6 +149,19 @@ reconcile:  ## Speed vs batch layer. Defaults to the newest day: make reconcile 
 	docker compose build spark-job
 	docker compose run --rm spark-job reconcile $(if $(DATE),--date $(DATE))
 
+# dbt lives in its own directory with its own profile, and reads the Delta tables Spark
+# wrote through delta_scan. It writes only into dbt/target/skylake.duckdb -- the lake is
+# never touched by the SQL side.
+dbt-run:  ## Build the gold table a second time, in SQL
+	cd dbt && ../$(PY) -m dbt.cli.main run --profiles-dir .
+
+dbt-test:  ## Run dbt's tests, including "does this agree with Spark?"
+	cd dbt && ../$(PY) -m dbt.cli.main test --profiles-dir .
+
+dbt-docs:  ## Generate and serve the dbt lineage graph
+	cd dbt && ../$(PY) -m dbt.cli.main docs generate --profiles-dir . \
+		&& ../$(PY) -m dbt.cli.main docs serve --profiles-dir .
+
 verify-backfill:  ## Corrupt a day, re-run the backfill, prove it heals
 	bash scripts/verify_backfill.sh
 

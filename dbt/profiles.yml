@@ -1,0 +1,14 @@
+# A local profile, checked in on purpose: there are no secrets here, and a project you
+# cannot run after cloning is a project nobody runs.
+skylake:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      # dbt materialises into this file. The Delta tables stay where Spark wrote them;
+      # dbt reads them through delta_scan and writes only its own output here, so the
+      # lake is never touched by the SQL side.
+      path: "target/skylake.duckdb"
+      extensions:
+        - delta
+      threads: 4
