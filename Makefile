@@ -124,8 +124,11 @@ api:  ## Run the read API on http://localhost:8000 (docs at /docs)
 	@echo "api:  http://localhost:8000/docs"
 	docker compose logs -f api
 
+# Streamlit and pandas live in their own extra rather than the default install: they
+# pull a large dependency tree that only the dashboard needs. Installed with `uv pip`,
+# not `python -m pip` -- a uv-created venv has no pip in it, by design.
 dashboard:  ## Run the Streamlit dashboard on http://localhost:8501
-	$(PY) -m pip install -q 'streamlit>=1.40,<2' 'pandas>=2.0,<3'
+	uv pip install --python $(PY) -q -e ".[dashboard]"
 	$(PY) -m streamlit run src/skylake/serving/dashboard.py
 
 benchmark:  ## The same question through DuckDB and Spark, timed
