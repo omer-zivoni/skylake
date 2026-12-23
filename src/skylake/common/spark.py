@@ -95,6 +95,25 @@ def build_session(app_name: str, *, with_packages: bool = True, **extra: str) ->
             )
         )
 
+    # Cluster mode needs the driver to be reachable *from* the executors, which local
+    # mode never does -- there, everything is one JVM.
+    #
+    # Note what this is and is not. No job changes when SPARK_MASTER switches from
+    # local[*] to spark://spark-master:7077: not a transformation, not a test, not a
+    # line of batch or streaming code. What changes is session *deployment* config,
+    # which lives here precisely so the jobs never have to know about it.
+    if not os.environ.get("SPARK_MASTER", "local[*]").startswith("local"):
+        import socket
+
+        builder = (
+            # Executors dial the driver by address, and a container's hostname is not
+            # resolvable from its peers under `compose run`. Its IP on the network is.
+            builder.config("spark.driver.host", socket.gethostbyname(socket.gethostname()))
+            # Bind to every interface: the address the executors use is not the one the
+            # driver sees on its loopback.
+            .config("spark.driver.bindAddress", "0.0.0.0")
+        )
+
     for key, value in extra.items():
         builder = builder.config(key.replace("__", "."), value)
 

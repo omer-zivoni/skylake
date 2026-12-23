@@ -228,6 +228,64 @@ services:
     command: ["serve"]
     restart: on-failure:3
 
+  # --- Step 8b: a real Spark cluster ------------------------------------------------
+  #
+  # Standalone mode: one master, one worker, both from the SAME application image. The
+  # pyspark wheel ships the full Spark distribution, so `bin/spark-class` is already
+  # there -- no second image, and no risk of the workers running a different Spark
+  # version or missing the Delta and Kafka jars, which are baked into /root/.ivy2.
+  #
+  # The point of this pair is what does NOT change. `build_session` reads SPARK_MASTER
+  # from the environment, so switching spark-job from local[*] to spark://spark-master
+  # is one line of compose and zero lines of Python. Same transformations, same tests,
+  # same results -- now executed by a separate process on (notionally) another machine.
+  spark-master:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: skylake-app:latest
+    container_name: skylake-spark-master
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export SPARK_HOME=$$(python -c "import os,pyspark;print(os.path.dirname(pyspark.__file__))")
+        exec $$SPARK_HOME/bin/spark-class org.apache.spark.deploy.master.Master \
+          --host spark-master --port 7077 --webui-port 8080
+    ports:
+      # 8090 on the host, because kafka-ui already owns 8080.
+      - "8090:8080"
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  spark-worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: skylake-app:latest
+    container_name: skylake-spark-worker
+    depends_on: [spark-master]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export SPARK_HOME=$$(python -c "import os,pyspark;print(os.path.dirname(pyspark.__file__))")
+        exec $$SPARK_HOME/bin/spark-class org.apache.spark.deploy.worker.Worker \
+          spark://spark-master:7077 --cores 2 --memory 2g --webui-port 8081
+    ports:
+      - "8091:8081"
+    volumes:
+      # The executor reads and writes the Delta tables itself, so it needs the same
+      # paths the driver uses. This works here ONLY because every container mounts the
+      # same host directory -- a local filesystem pretending to be a distributed one.
+      # On a real cluster the workers are on other machines and this becomes object
+      # storage. See docs/DECISIONS.md.
+      - ./data:/app/data
+    tmpfs:
+      - /tmp:size=2g,exec
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
 volumes:
   kafka-data:
   mongo-data:

@@ -175,14 +175,46 @@ late, cryptic, and gives no hint of the real cause.
 
 **Rejected.** Spark 4.x — requires Java 17+, and the dev machine has Java 11.
 
-### Local mode until Step 8
+### Local mode by default, a real cluster on demand
 
-**Decision.** Driver and executors in one JVM, inside one container.
+**Decision.** Driver and executors in one JVM unless `SPARK_MASTER` says otherwise.
+`make cluster` starts a standalone master and worker; `make cluster-batch` submits the
+same job to them.
 
-**Why.** Complexity should arrive when it teaches something. A spark-master and
-spark-worker pair adds containers and failure modes without changing a line of job code.
-Step 8 adds them specifically to demonstrate that the code does not change — which is a
-better lesson than having had a cluster all along.
+**Why.** Complexity should arrive when it teaches something, and the lesson here is
+precisely what *doesn't* change. Verified by running it both ways:
+
+```
+local[*]                     silver 176,903 rows -> gold 8 rows, gate passed
+spark://spark-master:7077    silver 176,903 rows -> gold 8 rows, gate passed
+```
+
+The Spark master recorded `skylake-batch-2026-12-19`, 2 cores, FINISHED — so it really
+was distributed, not a silent fallback.
+
+**What changed:** one environment variable. Not a transformation, not a test, not a line
+of batch or streaming code. The only addition was `spark.driver.host` and
+`spark.driver.bindAddress` in `build_session` — executors have to dial the driver back,
+which in local mode is meaningless because everything is one process. That is session
+*deployment* config, and it lives in one function exactly so the jobs never have to know
+about it.
+
+**Both from the same image.** The pyspark wheel ships the whole Spark distribution, so
+`bin/spark-class` is already present — no second image, and no chance of the workers
+running a different Spark version or missing the Delta and Kafka jars baked into
+`/root/.ivy2`. A version skew between driver and executor is a miserable debugging
+session, and using one image makes it unrepresentable.
+
+**The honest limitation.** The worker mounts the same `./data` host directory as the
+driver, so a "distributed" job is reading and writing a local filesystem that every
+container happens to share. That works on one host and nowhere else: real workers are on
+other machines, and the moment there are two the lake has to be object storage. The code
+would not change — `bronze_path()` returning `s3a://…` instead of `./data` is the whole
+diff — but it is worth being clear that **this demonstrates the execution model, not
+distributed storage.**
+
+**Cost.** Two more containers and a Spark UI on ports 8090/8091. Off by default; `make
+batch` still runs local, which is faster for a single day.
 
 ### Session timezone forced to UTC
 

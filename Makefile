@@ -104,6 +104,17 @@ metrics:  ## Show the most recent 5-minute windows
 # us twice: INCIDENTS 4 (a confident FAIL from the pre-DLQ build) and again when the
 # quality gate printed nothing because the image predated the quality package. Thirty
 # seconds of rebuild is the price of the output describing the code on disk.
+cluster:  ## Start a real Spark cluster (master + worker)
+	docker compose up -d --build spark-master spark-worker
+	@echo "spark master ui: http://localhost:8090"
+	@echo "spark worker ui: http://localhost:8091"
+
+cluster-batch:  ## Run the batch job ON the cluster: make cluster-batch DATE=2026-12-19
+	@test -n "$(DATE)" || (echo 'usage: make cluster-batch DATE=YYYY-MM-DD' && exit 1)
+	docker compose build spark-job
+	docker compose run --rm -e SPARK_MASTER=spark://spark-master:7077 \
+		spark-job batch --date $(DATE)
+
 batch:  ## Rebuild one day end to end: make batch DATE=2026-12-19
 	@test -n "$(DATE)" || (echo 'usage: make batch DATE=YYYY-MM-DD' && exit 1)
 	docker compose build spark-job
