@@ -8,19 +8,12 @@ data is **wrong** — malformed, duplicated, 45 minutes late, or quietly in the 
 Every design decision here exists to handle one of those cases, and every one of them has
 a test.
 
-> **Status: Steps 0–4 complete, Step 5 in progress.** Kafka → Spark → {bronze Delta,
-> DLQ, MongoDB} runs end to end, with 92 tests and three verification scripts:
+> **Status: Steps 0–8 complete.** Kafka → Spark → {bronze, DLQ, Mongo} → silver → gold,
+> behind a quality gate that refuses to publish, with a read API and a reconciliation
+> job. **163 tests** and five verification scripts — see *See it work* below.
 >
-> - `make verify-restart` — `kill -9` the job mid-batch; row count still equals the
->   number of distinct `(kafka_partition, kafka_offset)` pairs.
-> - `make invariant` — from a clean slate, `count(raw) == count(bronze) + count(dlq)`.
->   Last run: 991 = 947 + 44, every reject reason matching the producer's own ledger.
-> - `make latest` / `make metrics` — live documents in Mongo.
->
-> Step 5 adds the batch layer: silver, gold, and an idempotent per-day backfill.
->
-> **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found. Five
-> of six failures raised no error at the time; one filled a 413 GB disk.
+> **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found.
+> Eight of ten failures raised no error at the time; one filled a 413 GB disk.
 >
 > **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
 > its columns and its layer contract.
@@ -33,31 +26,134 @@ a test.
 
 ```
   Open-Meteo API ─┐
-                  ├─▶ producer ──▶ Kafka ──▶ Spark Streaming ──┬─▶ MongoDB  (live)
+                  ├─▶ producer ──▶ Kafka ──▶ Spark Streaming ──┬─▶ MongoDB  (live, approximate)
   simulator ──────┘   (+ chaos)              │                 └─▶ bronze Delta
     (fault injection)                        └─▶ DLQ                   │
                                                                        ▼
-                                              Spark batch ──▶ silver ──▶ gold ──▶ MongoDB
+                                           Spark batch ──▶ silver ──▶ gold ──▶ MongoDB
+                                                   (quality gate)       │        (authoritative)
+                                                                        ▼
+                                                      DuckDB ──▶ FastAPI ──▶ Streamlit
 ```
 
-Six containers: `kafka`, `kafka-ui`, `kafka-init`, `mongo`, and the application services —
-all built from **one** image with different commands.
+Ten services, all the application ones built from **one** image with different commands.
+Three stores, and which one answers which question follows the shape of the question:
+**Mongo** for point lookups, **DuckDB** for range scans over history, **Spark** for
+neither — it writes the tables, it does not serve them.
 
 ## Quick start
 
 ```bash
 make venv     # local env for PyCharm and pytest
-make test     # unit tests, no Docker needed
-make up       # start Kafka + kafka-ui + the producer
-make demo     # 30s of chaotic traffic, then tail the topic
+make test     # 50 unit tests, ~1s, no Docker needed
+make up       # Kafka, Mongo, kafka-ui, the producer
 ```
 
-Then open **http://localhost:8080** to watch messages arrive.
+`make help` lists every target. **`make down` when you finish** — a dev stack left running
+overnight once filled a 413 GB disk ([INCIDENTS §1](docs/INCIDENTS.md)), and `make disk`
+will tell you what it is costing.
+
+## See it work
+
+Five things worth running, in order. Each takes a couple of minutes and proves something
+different.
+
+### 1. Data arrives, and some of it is broken on purpose
 
 ```bash
-make topics   # partition counts and retention
-make logs     # producer output, including its fault tally
-make down     # stop (keeps data)  /  make clean  (deletes it)
+make up                        # then http://localhost:8080  (kafka-ui)
+make demo                      # 30s of traffic, then tail the topic
+```
+
+~2% of messages are deliberately malformed, 3% duplicated, 3% backdated by 45 minutes.
+The producer prints a tally of exactly what it corrupted — that tally is the **oracle**
+every later check is measured against.
+
+### 2. Nothing is ever lost
+
+```bash
+make invariant
+```
+
+Clean slate, a fixed number of records, one draining pass, then three counts compared:
+
+```
+raw     = 991
+bronze  = 947
+dlq     =  44
+PASS: every one of the 991 messages is accounted for.
+```
+
+Every reject reason matches the producer's own ledger, individually — not just the total.
+
+### 3. Killing the job mid-batch loses nothing and duplicates nothing
+
+```bash
+make verify-restart
+```
+
+Starts the streaming job, `kill -9`s it mid-batch, restarts it, and asserts the bronze row
+count equals the number of distinct `(kafka_partition, kafka_offset)` pairs.
+
+### 4. A corrupted day heals, and only that day
+
+```bash
+make batch DATE=2026-12-19     # bronze -> silver -> gold, through the quality gate
+make verify-backfill           # rebuild twice, corrupt it, rebuild again
+```
+
+Three claims: a second run is byte-identical, a deliberately corrupted day is restored
+exactly, and **other days are never touched** — which is what `replaceWhere` buys over a
+whole-table overwrite.
+
+The gate prints its verdict on every run, and refuses to publish when a check fails:
+
+```
+[ERROR] completeness: IL-TLV-01 at 97.8% (8 station(s) below 99.0%)
+BLOCKED: gold was NOT written; the previous version is untouched and still being served.
+```
+
+### 5. The two layers disagree, and the disagreement is explained
+
+```bash
+make serving                   # Kafka -> Mongo, the speed layer
+make reconcile                 # speed vs batch, per station
+```
+
+```
+station         speed    batch    diff      pct
+IL-TLV-01       20201    22098   +1897    +8.6%
+```
+
+The batch layer counts more because the 10-minute watermark dropped the 45-minute-late
+records while bronze kept them. **That gap is the entire argument for having two layers**,
+and the sign is the diagnosis: positive means late records recovered, negative means
+duplicates collapsed.
+
+### Then look at it
+
+```bash
+make api                       # http://localhost:8000/docs
+make dashboard                 # http://localhost:8501
+make query                     # DuckDB over the lake, instantly
+make benchmark                 # the same question via DuckDB and Spark, timed
+make cluster                   # http://localhost:8090  (a real Spark master)
+make cluster-batch DATE=...    # the same job, distributed, zero code changes
+```
+
+| | |
+|---|---|
+| **8080** | kafka-ui — topics, partitions, messages |
+| **8000** | the read API — Mongo for now, DuckDB for history |
+| **8501** | Streamlit dashboard |
+| **8090 / 8091** | Spark master and worker |
+
+### Running the tests
+
+```bash
+make test        #  50 unit tests, ~1s, no JVM
+make test-spark  # 104 Spark tests, ~75s
+make test-e2e    #   9 end-to-end against real Kafka + Mongo containers, ~4 min
 ```
 
 ## The fault injector
@@ -82,15 +178,17 @@ assertable rather than approximate.
 
 ```
 src/skylake/
-  cli.py            # one entry point; each service is a subcommand
-  common/           # config, the Observation record contract
-  ingest/           # simulator, Open-Meteo client, chaos, Kafka producer
+  cli.py            # one entry point; every service is a subcommand
+  common/           # config, the Observation contract, Spark + Mongo clients
+  ingest/           # simulator, Open-Meteo client, chaos injector, Kafka producer
   streaming/        # bronze job, validation + DLQ, Mongo serving layer
-  batch/            # (Step 5) silver + gold + backfill
-  quality/          # (Step 6) data-quality checks as a publication gate
-tests/unit/         # pure functions, seeded and deterministic
-tests/spark/        # local-JVM tests of the DataFrame transformations
-tests/e2e/          # (Step 7) full pipeline + stream-vs-batch reconciliation
+  batch/            # silver, gold, backfill, reconciliation
+  quality/          # data-quality checks, and the gate that blocks publication
+  query/            # DuckDB over the Delta tables
+  serving/          # FastAPI read API + Streamlit dashboard
+tests/unit/         #  50 — pure functions, seeded and deterministic
+tests/spark/        # 104 — DataFrame transformations against a local JVM
+tests/e2e/          #   9 — the whole pipeline against real Kafka + Mongo containers
 ```
 
 ## Development
