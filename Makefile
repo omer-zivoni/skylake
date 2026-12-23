@@ -145,10 +145,9 @@ dashboard:  ## Run the Streamlit dashboard on http://localhost:8501
 benchmark:  ## The same question through DuckDB and Spark, timed
 	@$(PY) scripts/benchmark.py
 
-reconcile:  ## Speed layer vs batch layer for one day: make reconcile DATE=2026-12-19
-	@test -n "$(DATE)" || (echo 'usage: make reconcile DATE=YYYY-MM-DD' && exit 1)
+reconcile:  ## Speed vs batch layer. Defaults to the newest day: make reconcile [DATE=...]
 	docker compose build spark-job
-	docker compose run --rm spark-job reconcile --date $(DATE)
+	docker compose run --rm spark-job reconcile $(if $(DATE),--date $(DATE))
 
 verify-backfill:  ## Corrupt a day, re-run the backfill, prove it heals
 	bash scripts/verify_backfill.sh

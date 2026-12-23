@@ -55,7 +55,9 @@ def _build_parser() -> argparse.ArgumentParser:
     recon = sub.add_parser(
         "reconcile", help="compare the speed layer against the batch layer for one day"
     )
-    recon.add_argument("--date", required=True, help="the day to reconcile, YYYY-MM-DD")
+    recon.add_argument(
+        "--date", help="the day to reconcile, YYYY-MM-DD. Defaults to the newest in gold."
+    )
 
     sub.add_parser("serve", help="the read API (FastAPI over DuckDB + Mongo)")
 
@@ -108,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from skylake.batch import reconcile as reconcile_job
 
-        reconcile_job.run(_date.fromisoformat(args.date))
+        reconcile_job.run(_date.fromisoformat(args.date) if args.date else None)
         return 0
 
     if args.command == "serve":

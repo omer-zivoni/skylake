@@ -143,13 +143,28 @@ def report(result: DataFrame) -> None:
     )
 
 
-def run(day) -> None:
-    """Entry point for ``skylake reconcile --date``."""
+def run(day=None) -> None:
+    """Entry point for ``skylake reconcile [--date]``.
+
+    ``day`` defaults to the newest day in gold. This command only reads, so guessing is
+    safe -- and demanding a date means having to know which ones exist before you can
+    look. ``batch`` keeps its mandatory ``--date`` precisely because it writes.
+    """
     from skylake.common import spark as spark_common
 
-    spark = spark_common.build_session(f"skylake-reconcile-{day.isoformat()}")
-    gold = (
-        spark.read.format("delta").load(spark_common.gold_path()).filter(F.col("dt") == F.lit(day))
-    )
+    spark = spark_common.build_session("skylake-reconcile")
+    try:
+        gold = spark.read.format("delta").load(spark_common.gold_path())
+    except Exception:  # noqa: BLE001 - the table does not exist yet
+        print("no gold table yet -- run `make batch DATE=...` first")
+        return
+
+    if day is None:
+        day = gold.agg(F.max("dt")).first()[0]
+        if day is None:
+            print("gold is empty -- run `make batch DATE=...` first")
+            return
+        print("(no --date given, using the newest day in gold)")
+
     print(f"=== reconciling {day.isoformat()}: speed layer vs batch layer ===")
-    report(reconcile(speed_daily(spark, day), gold))
+    report(reconcile(speed_daily(spark, day), gold.filter(F.col("dt") == F.lit(day))))
