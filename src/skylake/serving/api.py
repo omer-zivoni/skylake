@@ -62,6 +62,31 @@ def _known(station_id: str) -> None:
         raise HTTPException(404, f"unknown station: {station_id}")
 
 
+@app.get("/")
+def index() -> dict:
+    """What this is and where to go.
+
+    A bare 404 at the root is the first thing anyone sees when they paste the host into
+    a browser, and "Not Found" is a confusing answer from a service that is working.
+    """
+    return {
+        "service": "SkyLake",
+        "docs": "/docs",
+        "endpoints": {
+            "/health": "per-backend status",
+            "/stations": "the station dimension",
+            "/stations/{id}/latest": "most recent reading (Mongo, by key)",
+            "/stations/{id}/recent?hours=2": "5-minute windows (Mongo; speed layer, best-effort)",
+            "/stations/{id}/daily?start=&end=": "daily metrics (DuckDB over gold; authoritative)",
+            "/quality?limit=10": "quality-gate verdicts, blocked days included",
+        },
+        "note": (
+            "live figures come from the speed layer and include invalid readings; "
+            "daily figures come from gold, which excludes and counts them"
+        ),
+    }
+
+
 @app.get("/health")
 def health() -> dict:
     """Liveness plus a note on what each backend can currently answer.

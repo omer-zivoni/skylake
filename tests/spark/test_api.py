@@ -66,6 +66,17 @@ def client(tmp_path_factory):
         os.environ.pop(key, None)
 
 
+# --- the front door ---------------------------------------------------------------
+
+
+def test_the_root_is_not_a_404(client):
+    """The first thing anyone sees when they paste the host into a browser. "Not Found"
+    is a confusing answer from a service that is working."""
+    body = client.get("/").json()
+    assert body["service"] == "SkyLake"
+    assert "/stations/{id}/daily" in body["endpoints"]
+
+
 # --- the station dimension --------------------------------------------------------
 
 
