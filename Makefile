@@ -116,6 +116,12 @@ gold:  ## Show the gold daily metrics
 	s = build_session('inspect-gold'); \
 	s.read.format('delta').load(gold_path()).orderBy('dt','station_id').show(20, truncate=False)"
 
+query:  ## Ask the lakehouse a question with DuckDB: make query [SQL="select ..."]
+	@$(PY) -c "from skylake.query.duck import run; run(${SQL:+'''$(SQL)'''})"
+
+benchmark:  ## The same question through DuckDB and Spark, timed
+	@$(PY) scripts/benchmark.py
+
 reconcile:  ## Speed layer vs batch layer for one day: make reconcile DATE=2026-12-19
 	@test -n "$(DATE)" || (echo 'usage: make reconcile DATE=YYYY-MM-DD' && exit 1)
 	docker compose build spark-job

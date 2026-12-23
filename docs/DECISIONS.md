@@ -243,6 +243,46 @@ DuckDB, Pandas or an Iceberg migration could be pointed at those files tomorrow.
 them produces `Data source delta does not support streamed writing`, which does not
 mention the real cause. The log also accumulates: Step 10 adds `OPTIMIZE` and `VACUUM`.
 
+### DuckDB for questions, Spark for the pipeline
+
+**Decision.** `make query` runs DuckDB in-process over the same Delta tables Spark
+writes. Nothing is exported, copied or synchronised.
+
+**Why.** Measured on this project's own gold table, same question, same files:
+
+```
+            startup     query     total
+duckdb        0.08s     0.01s     0.09s
+spark         2.80s    10.45s    13.24s        153x
+```
+
+Almost none of Spark's time is the work. Starting a JVM, replaying the Delta log,
+planning, scheduling tasks and collecting one row dominate completely — on sixteen rows
+the machinery *is* the cost. That overhead is amortised to nothing by a job that streams
+for hours and paid in full by a question typed into a terminal.
+
+**The point is tool choice, not speed.** Spark earns its cost on streaming, fault
+handling, windowing and work that spans machines. It does not earn it on "how many rows
+landed yesterday?", and reaching for the distributed engine reflexively is the habit
+worth losing.
+
+**`delta_scan`, never a glob.** Reading `dt=*/*.parquet` directly ignores the
+transaction log, so it includes every file Delta has logically deleted — all the
+superseded versions a `replaceWhere` rewrite leaves behind until `VACUUM`. Measured here
+after a few backfills:
+
+```
+glob    160 rows   across 118 parquet files
+delta    16 rows   the two days that are actually current
+```
+
+**Ten times wrong, silently, with no error.** The glob is shorter to type and it is the
+reason people distrust lakehouses. It is also a neat demonstration of what the
+transaction log is actually *for*: without it, a directory of Parquet is not a table.
+
+**Cost.** One more dependency, and two engines that must agree about the data — the
+benchmark asserts they return the same answer, so a divergence fails loudly.
+
 ### `spark.sql.shuffle.partitions = 8`
 
 **Decision.** Down from the default 200.
