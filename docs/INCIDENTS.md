@@ -394,7 +394,66 @@ pretending otherwise.
 The near-miss is the interesting part: the evidence pointed at the most expensive bug
 this project has already had, and the cause was two lines of test setup.
 
-## 9. Two specification bugs, found before they cost anyone time
+## 9. The reconciliation found an 8.8% gap on its first run
+
+**Severity:** none — the architecture already handles it. But nothing else would have
+found it.
+
+### Symptom
+
+The first real run of `make reconcile` reported the batch layer ahead of the speed layer
+by **+8.4% to +8.9% on every one of eight stations**, net +15,435 readings.
+
+The expected gap is near zero: late events (3% of input) put the batch layer ahead,
+duplicates (3%, half of them extra copies) put the speed layer ahead, and they roughly
+cancel. Consistency across all eight stations ruled out noise.
+
+### Diagnosis
+
+Mongo held only **30 distinct 5-minute windows** for that day, spanning 15:55 to 19:00.
+Silver spanned 15:56:31 to 19:18:55 — the speed layer was missing the last ~14 minutes,
+about 1,900 readings per station, which is the gap.
+
+### Root cause
+
+**`availableNow` does not flush open windows on termination.**
+
+In append mode a window is emitted only once the watermark has passed its end, and the
+watermark derives from the greatest event time seen. `availableNow` drains the topic and
+stops — leaving every window within the 10-minute watermark delay of the final record
+still open, and never emitted.
+
+Not a bug. The watermark promising "I will wait 10 minutes past a window's end" means
+exactly this when the stream stops inside those 10 minutes. In a continuously-running
+job it self-resolves: the next batch advances the watermark and the windows publish.
+
+### Why nothing else caught it
+
+**Every test in the project uses `availableNow`** — it is what makes a streaming job
+terminate, and therefore testable. So every test shares the blind spot precisely. The
+end-to-end suite asserts the speed layer saw *fewer* readings than the batch layer, and
+that assertion passes for this reason as readily as for the intended one.
+
+The reconciliation runs against production state rather than a fixture, and compares two
+independently-computed numbers. That is the only configuration in which this is visible.
+
+### Resolution
+
+Nothing to fix. The batch layer reads bronze, where every record landed regardless of
+window state, so gold is unaffected — which is the argument for having a batch layer,
+demonstrated rather than asserted.
+
+### Lesson
+
+**A tool that only ever reports zero is not evidence that the system is correct; it is
+evidence that the tool is not looking.** This one printed a number nobody predicted,
+first time out, and the explanation turned out to be a real property of the framework.
+
+Also worth stating: *the test suite cannot be the only oracle.* Here the entire suite
+shared one systematic blind spot, because the thing that makes streaming testable is the
+same thing that hides this behaviour.
+
+## 10. Two specification bugs, found before they cost anyone time
 
 **Severity:** none — caught by process
 
@@ -430,9 +489,10 @@ finds the tests' own bugs.
 | 6. Vacuous assertion | no — it *passed* | noticing OTHER_ROWS was 0 |
 | 7. Stopped a shared session | yes, loudly | running two jobs in one process |
 | 8. Fixture fault overlap | no — looked like a real bug | counts off by exactly two |
-| 9. Spec bugs | yes, once executed | running the spec |
+| 9. Unflushed trailing windows | no | the reconciliation, on its first run |
+| 10. Spec bugs | yes, once executed | running the spec |
 
-Seven of nine produced no error at the moment they were introduced. The one defence that
+Eight of ten produced no error at the moment they were introduced. The one defence that
 worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second
 implementation. Tests verify a function against your understanding of it. Only an
