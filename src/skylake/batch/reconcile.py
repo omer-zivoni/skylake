@@ -69,7 +69,21 @@ def reconcile(speed: DataFrame, batch: DataFrame) -> DataFrame:
         it raises nothing in Spark — it silently yields null or infinity, which is
         worse. ``F.when(...)`` around it.
     """
-    raise NotImplementedError("Step 7: implement reconcile")
+    joined = speed.join(batch, on=["station_id", "dt"], how="full_outer")
+    joined = (
+        joined.withColumn("speed_readings", F.coalesce(F.col("speed_readings"), F.lit(0)))
+        .withColumn("batch_readings", F.coalesce(F.col("reading_count"), F.lit(0)))
+        .withColumn("difference", F.col("batch_readings") - F.col("speed_readings"))
+        .withColumn(
+            "pct_difference",
+            F.when(F.col("batch_readings") == 0, F.lit(None).cast("double")).otherwise(
+                F.round(100 * F.col("difference") / F.col("batch_readings"), 1)
+            ),
+        )
+    )
+    return joined.select(
+        "station_id", "dt", "speed_readings", "batch_readings", "difference", "pct_difference"
+    )
 
 
 # --- plumbing: getting the two sides, and reporting the result --------------------
