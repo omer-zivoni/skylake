@@ -14,7 +14,7 @@ batch is correct, and the batch wins.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from pymongo.errors import PyMongoError
 from pyspark.errors import AnalysisException
@@ -24,27 +24,34 @@ from pyspark.sql import functions as F
 from skylake.batch.transforms import daily_metrics, deduplicate, flag_quality
 from skylake.common import spark as spark_common
 from skylake.common.mongo import DATABASE, mongo_client
-from skylake.ingest.stations import STATIONS
 from skylake.quality.runner import gate
 
 METRICS_DAILY = "metrics_daily"
 
 
 def station_dim(spark: SparkSession) -> DataFrame:
-    """The station dimension, from the hardcoded tuple in ``ingest.stations``.
+    """The station dimension, with its validity history.
 
-    Eight rows. Spark will broadcast it automatically — a table this small is copied to
-    every executor rather than shuffled, which turns the join into a hash lookup with no
-    network traffic. The thing to recognise is *when* that applies: a dimension small
-    enough to fit in memory on one machine. Join two large tables and you get a shuffle,
-    which is where Spark jobs usually go slow.
+    Read from the Delta table rather than rebuilt from ``ingest.stations``, because the
+    table is the only thing that knows what a station looked like *last March*. The
+    tuple in the registry only knows about today.
 
-    In Step 10 this grows slowly-changing-dimension history, at which point it stops
-    being a constant and becomes a Delta table in its own right.
+    Falls back to the registry when the table does not exist yet, so a first run works
+    before anyone has called ``skylake dimension``. That fallback is the old behaviour:
+    today's values applied to all of history.
     """
-    return spark.createDataFrame(
-        [(s.station_id, s.name, s.lat, s.lon, s.elevation_m) for s in STATIONS],
-        "station_id STRING, station_name STRING, lat DOUBLE, lon DOUBLE, elevation_m DOUBLE",
+    from skylake.batch.dimension import FAR_FUTURE, load_history, registry_snapshot
+
+    history = load_history(spark)
+    if history.take(1):
+        return history
+
+    print("  (no station dimension yet -- using today's registry for all history)")
+    return registry_snapshot(spark).select(
+        "*",
+        F.lit(datetime(1970, 1, 1)).alias("valid_from"),
+        F.lit(FAR_FUTURE).alias("valid_to"),
+        F.lit(True).alias("is_current"),
     )
 
 
@@ -83,26 +90,27 @@ def _read_day(spark: SparkSession, path: str, day: date) -> DataFrame:
 
 def build_silver(spark: SparkSession, day: date) -> int:
     """bronze -> silver for one day. Returns the row count written."""
+    from skylake.batch.dimension import as_of
+
     bronze = _read_day(spark, spark_common.bronze_path(), day)
-    silver = (
-        flag_quality(deduplicate(bronze))
-        .join(F.broadcast(station_dim(spark)), on="station_id", how="left")
-        .select(
-            "station_id",
-            "station_name",
-            "lat",
-            "lon",
-            "elevation_m",
-            "observed_at",
-            "temp_c",
-            "humidity_pct",
-            "wind_speed_ms",
-            "pressure_hpa",
-            "precip_mm",
-            "is_valid",
-            "quality_flag",
-            "dt",
-        )
+    # as_of, not a plain join on station_id: each observation gets the station as it was
+    # when the observation was made. A plain join would apply today's metadata to all of
+    # history AND multiply the facts by the number of versions.
+    silver = as_of(F.broadcast(station_dim(spark)), flag_quality(deduplicate(bronze))).select(
+        "station_id",
+        "station_name",
+        "lat",
+        "lon",
+        "elevation_m",
+        "observed_at",
+        "temp_c",
+        "humidity_pct",
+        "wind_speed_ms",
+        "pressure_hpa",
+        "precip_mm",
+        "is_valid",
+        "quality_flag",
+        "dt",
     )
     silver.cache()
     count = silver.count()

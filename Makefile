@@ -162,6 +162,10 @@ dbt-docs:  ## Generate and serve the dbt lineage graph
 	cd dbt && ../$(PY) -m dbt.cli.main docs generate --profiles-dir . \
 		&& ../$(PY) -m dbt.cli.main docs serve --profiles-dir .
 
+dimension:  ## Refresh the station dimension, opening new versions where it changed
+	docker compose build spark-job
+	docker compose run --rm spark-job dimension
+
 maintain:  ## Compact the Delta tables, reporting files before and after
 	docker compose build spark-job
 	docker compose run --rm spark-job maintain

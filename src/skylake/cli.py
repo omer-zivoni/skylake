@@ -59,6 +59,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--date", help="the day to reconcile, YYYY-MM-DD. Defaults to the newest in gold."
     )
 
+    sub.add_parser("dimension", help="refresh the station dimension from the registry (SCD2)")
+
     maintain = sub.add_parser("maintain", help="compact the Delta tables (and optionally vacuum)")
     maintain.add_argument(
         "--vacuum",
@@ -118,6 +120,14 @@ def main(argv: list[str] | None = None) -> int:
         from skylake.batch import reconcile as reconcile_job
 
         reconcile_job.run(_date.fromisoformat(args.date) if args.date else None)
+        return 0
+
+    if args.command == "dimension":
+        from skylake.batch import dimension
+        from skylake.common import spark as spark_common
+
+        spark = spark_common.build_session("skylake-dimension")
+        print(f"station dimension: {dimension.refresh(spark)} rows")
         return 0
 
     if args.command == "maintain":
