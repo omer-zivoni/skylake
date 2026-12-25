@@ -31,5 +31,18 @@
 --   - Group by station_id and dt.
 
 select
-    1 / 0 as replace_me_with_the_aggregation
+    station_id, dt,
+    min(case when is_valid then temp_c end) as min_temp_c,
+    max(case when is_valid then temp_c end) as max_temp_c,
+    avg(case when is_valid then temp_c end) as avg_temp_c,
+    max(case when is_valid then wind_speed_ms end) as max_wind_ms,
+    sum(case when is_valid then precip_mm end) as total_precip_mm,
+    count(*) as reading_count,
+    count(case when is_valid then 1 end) as valid_count,
+    -- 100.0, not 100: DuckDB's `/` is float division so either works here, but in
+    -- Postgres or Hive `100 * 98 / 100` is integer division and silently truncates.
+    -- The PySpark version uses 100.0; a model whose whole purpose is to agree with it
+    -- should not differ on a detail that only happens to be harmless in this engine.
+    round(100.0 * count(case when is_valid then 1 end) / count(*), 1) as completeness_pct
 from {{ ref('stg_silver') }}
+group by station_id, dt
