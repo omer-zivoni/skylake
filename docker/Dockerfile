@@ -38,10 +38,15 @@ RUN mkdir -p src/skylake && touch src/skylake/__init__.py \
 # throwaway SparkSession at build time populates /root/.ivy2, which then ships inside
 # the image. This is the single biggest startup-time win in the project.
 #
-# Only spark.py is copied here, not all of src/: the coordinates live in that one file,
-# so this layer is invalidated when the versions change and not when any other source
-# file is edited. It imports nothing from skylake, which is what makes that possible.
-COPY src/skylake/common/spark.py /tmp/spark_versions.py
+# Only versions.py is copied here, not all of src/: the coordinates live in that one
+# file, so this layer is invalidated when a version changes and not when any other
+# source file is edited.
+#
+# That file imports NOTHING, which is what makes this work. It used to be spark.py,
+# until spark.py grew an import of skylake.common.catalog and the build died with
+# ModuleNotFoundError at a step that looked unrelated to the change. Hence a module
+# whose entire job is to hold three strings and have no dependencies.
+COPY src/skylake/common/versions.py /tmp/spark_versions.py
 RUN python -c "import sys; sys.path.insert(0, '/tmp'); \
 from spark_versions import MAVEN_PACKAGES; \
 from pyspark.sql import SparkSession; \

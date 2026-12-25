@@ -12,51 +12,28 @@ import os
 
 from pyspark.sql import SparkSession
 
-#: Must match the `pyspark` pin in pyproject.toml.
-SPARK_VERSION = "3.5.3"
-
-#: Spark 3.5 is built against Scala 2.12. The connector jars carry this suffix in their
-#: artifact id, and a 2.13 jar on a 2.12 Spark fails at *runtime* with a NoSuchMethodError
-#: that names an internal class and explains nothing. This is the single most common way
-#: to lose an evening to Spark.
-SCALA_VERSION = "2.12"
-
-#: Delta 3.2.x is the release line built for Spark 3.5.x.
-DELTA_VERSION = "3.2.1"
-
-#: Resolved from Maven by Ivy. Pre-downloaded at image build time (see docker/Dockerfile)
-#: so that container startup does not depend on reaching the network.
-MAVEN_PACKAGES = (
-    f"org.apache.spark:spark-sql-kafka-0-10_{SCALA_VERSION}:{SPARK_VERSION}",
-    f"io.delta:delta-spark_{SCALA_VERSION}:{DELTA_VERSION}",
+# Paths and the layer graph live in `catalog`. These re-exports keep every existing
+# call site working while leaving exactly one file that knows where a table is -- which
+# `tests/unit/test_catalog.py` enforces by failing if any other module builds a table
+# path by hand.
+from skylake.common.catalog import (  # noqa: E402
+    bronze_path,
+    checkpoint_path,
+    data_dir,
+    gold_path,
+    silver_path,
 )
+from skylake.common.versions import MAVEN_PACKAGES
 
-
-def data_dir() -> str:
-    """Root of the lakehouse. A bind-mounted local directory, not object storage."""
-    return os.environ.get("SKYLAKE_DATA_DIR", "./data")
-
-
-def bronze_path() -> str:
-    return f"{data_dir()}/bronze/observations"
-
-
-def silver_path() -> str:
-    return f"{data_dir()}/silver/observations"
-
-
-def gold_path() -> str:
-    return f"{data_dir()}/gold/daily_station_metrics"
-
-
-def checkpoint_path(name: str) -> str:
-    """Where Spark records which Kafka offsets it has committed.
-
-    Delete this directory and the job reprocesses the topic from ``startingOffsets``.
-    Keep it and a restarted job resumes exactly where it stopped. This directory *is*
-    the exactly-once guarantee — it is not a cache, and it is not disposable.
-    """
-    return f"{data_dir()}/_checkpoints/{name}"
+__all__ = [
+    "MAVEN_PACKAGES",
+    "bronze_path",
+    "build_session",
+    "checkpoint_path",
+    "data_dir",
+    "gold_path",
+    "silver_path",
+]
 
 
 def build_session(app_name: str, *, with_packages: bool = True, **extra: str) -> SparkSession:

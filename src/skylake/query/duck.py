@@ -32,12 +32,15 @@ import os
 
 import duckdb
 
-#: Table name -> directory, so queries read `gold` rather than a path.
-TABLES = {
-    "bronze": "bronze/observations",
-    "silver": "silver/observations",
-    "gold": "gold/daily_station_metrics",
-}
+
+#: Short names for the SQL prompt -- `gold` rather than `gold.daily_station_metrics`.
+#: Derived from the catalog rather than restated, so a table added there appears here
+#: without anyone remembering to update two lists.
+def _views() -> dict[str, str]:
+    from skylake.common.catalog import TABLES as CATALOG
+
+    return {t.layer.value: t.path for t in CATALOG.values()}
+
 
 EXAMPLES = {
     "rows per layer": """
@@ -65,13 +68,14 @@ def connect(data_dir: str | None = None) -> duckdb.DuckDBPyConnection:
     only a lens over it. Nothing here can corrupt a table — `delta_scan` is read-only,
     so the worst a bad query can do is return a wrong answer to the person who typed it.
     """
-    root = os.path.abspath(data_dir or os.environ.get("SKYLAKE_DATA_DIR", "./data"))
+    if data_dir:
+        os.environ["SKYLAKE_DATA_DIR"] = data_dir
     con = duckdb.connect()
     con.execute("INSTALL delta; LOAD delta;")
-    for name, relative in TABLES.items():
-        path = os.path.join(root, relative)
-        if os.path.isdir(path):
-            con.execute(f"CREATE VIEW {name} AS SELECT * FROM delta_scan('{path}')")
+    for name, table_path in _views().items():
+        absolute = os.path.abspath(table_path)
+        if os.path.isdir(absolute):
+            con.execute(f"CREATE VIEW {name} AS SELECT * FROM delta_scan('{absolute}')")
     return con
 
 

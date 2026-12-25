@@ -59,6 +59,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--date", help="the day to reconcile, YYYY-MM-DD. Defaults to the newest in gold."
     )
 
+    maintain = sub.add_parser("maintain", help="compact the Delta tables (and optionally vacuum)")
+    maintain.add_argument(
+        "--vacuum",
+        action="store_true",
+        help="also delete superseded files past each table's retention. Irreversible.",
+    )
+
     sub.add_parser("serve", help="the read API (FastAPI over DuckDB + Mongo)")
 
     return parser
@@ -111,6 +118,12 @@ def main(argv: list[str] | None = None) -> int:
         from skylake.batch import reconcile as reconcile_job
 
         reconcile_job.run(_date.fromisoformat(args.date) if args.date else None)
+        return 0
+
+    if args.command == "maintain":
+        from skylake.batch import maintenance
+
+        maintenance.run(do_vacuum=args.vacuum)
         return 0
 
     if args.command == "serve":

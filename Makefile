@@ -162,6 +162,14 @@ dbt-docs:  ## Generate and serve the dbt lineage graph
 	cd dbt && ../$(PY) -m dbt.cli.main docs generate --profiles-dir . \
 		&& ../$(PY) -m dbt.cli.main docs serve --profiles-dir .
 
+maintain:  ## Compact the Delta tables, reporting files before and after
+	docker compose build spark-job
+	docker compose run --rm spark-job maintain
+
+vacuum:  ## Compact AND delete superseded files past retention (irreversible)
+	docker compose build spark-job
+	docker compose run --rm spark-job maintain --vacuum
+
 verify-backfill:  ## Corrupt a day, re-run the backfill, prove it heals
 	bash scripts/verify_backfill.sh
 
