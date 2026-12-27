@@ -102,7 +102,7 @@ month?"* is worth more than the disk.
   `valid_from` / `valid_to` on the dimension and a join on the observation date, plus a
   test that a historical rebuild reproduces the *old* values.
 
-  **In progress on the `scd2-station-dimension` branch**, where the dimension table, the
+  **In progress on the `step-10-scd2-station-dimension` branch**, where the table, the
   as-of join and 12 tests covering the four cases are written and `apply_scd2` itself is
   not yet. On a branch rather than here because `main` should not carry a
   `NotImplementedError` — and because the bug this fixes is the nastiest kind the
