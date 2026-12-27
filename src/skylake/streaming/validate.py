@@ -68,15 +68,18 @@ def classify_rejects(parsed: DataFrame) -> DataFrame:
         3. any of REQUIRED_FIELDS is null             -> SCHEMA_VIOLATION
         4. otherwise                                  -> null (keep)
 
-    Hints:
-      - ``when(cond, value).when(cond, value).otherwise(value)`` chains in order and
-        stops at the first match, which is exactly the semantics above.
-      - ``col("raw_value").contains("temp_f")`` spots the Fahrenheit payload. Crude —
-        a substring match on JSON — but honest about what it is, and the alternative is
-        reparsing the payload a second time to find a field you deliberately excluded
-        from the schema.
-      - ``reduce`` over REQUIRED_FIELDS with ``|`` builds the "any required field is
-        null" condition without naming them three times.
+    A ``when(...).when(...).otherwise(...)`` chain has exactly those semantics: evaluated
+    in order, stopping at the first match.
+
+    Detecting the Fahrenheit payload by substring-matching ``raw_value`` is crude, and
+    the alternative is worse — reparsing every rejected payload against a second schema
+    to recover a field the first schema deliberately excluded. What the crude version
+    costs is a false ``unit_drift`` on a record that mentions ``temp_f`` elsewhere in its
+    JSON, which no producer here can currently emit.
+
+    ``reduce`` over ``REQUIRED_FIELDS`` builds the "any required field is null" condition
+    from the tuple rather than restating the three names, so adding a required field is a
+    one-line change in one place.
     """
 
     missing_required = reduce(
@@ -112,10 +115,12 @@ def to_dlq_records(rejected: DataFrame) -> DataFrame:
         raw_value         the original bytes. Without this the DLQ is a logging system
                           rather than a recovery system.
 
-    Hints:
-      - ``to_json(struct(...))`` builds the envelope in one expression.
-      - ``current_timestamp()`` for ``failed_at``.
-      - ``.alias(...)`` inside ``struct`` names the JSON fields.
+    ``to_json(struct(...))`` builds the whole envelope in one expression, and the
+    ``alias`` on each struct field is what names the JSON keys.
+
+    ``failed_at`` is ``current_timestamp()`` -- processing time, not event time. It
+    records when the pipeline rejected the record, which is the question you ask of a
+    DLQ; the event time is inside ``raw_value`` where it belongs.
     """
     return rejected.select(
         F.col("raw_key").alias("key"),

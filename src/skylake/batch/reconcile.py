@@ -61,13 +61,12 @@ def reconcile(speed: DataFrame, batch: DataFrame) -> DataFrame:
     layer counted more (late records recovered — expected), negative means the speed
     layer counted more (duplicates the batch layer collapsed).
 
-    Hints:
-      - ``speed.join(batch, on=["station_id", "dt"], how="full_outer")`` keys on both
-        columns, so the join columns are merged rather than duplicated.
-      - ``F.coalesce(F.col("x"), F.lit(0))`` turns an absent side into zero.
-      - Guard the percentage: ``batch_readings`` can legitimately be 0, and dividing by
-        it raises nothing in Spark — it silently yields null or infinity, which is
-        worse. ``F.when(...)`` around it.
+    ``pct_difference`` is guarded rather than computed directly. ``batch_readings`` can
+    legitimately be zero — a station the speed layer saw and the batch layer did not —
+    and dividing by it raises nothing in Spark. It yields null or infinity and carries
+    on, which is the failure mode this whole project keeps running into: a wrong number
+    with no error attached. Null here is deliberate and means "undefined", not "zero
+    difference".
     """
     joined = speed.join(batch, on=["station_id", "dt"], how="full_outer")
     joined = (

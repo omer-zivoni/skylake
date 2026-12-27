@@ -12,7 +12,7 @@ a test.
 
 > **Status: Steps 0–8 complete.** Kafka → Spark → {bronze, DLQ, Mongo} → silver → gold,
 > behind a quality gate that refuses to publish, with a read API and a reconciliation
-> job. **194 tests** and five verification scripts — see *See it work* below.
+> job. **209 tests** and five verification scripts — see *See it work* below.
 >
 > **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found.
 > Eight of ten failures raised no error at the time; one filled a 413 GB disk.
@@ -47,7 +47,7 @@ neither — it writes the tables, it does not serve them.
 
 ```bash
 make venv     # local env for PyCharm and pytest
-make test     # 69 unit tests, ~2s, no Docker needed
+make test     # 81 unit tests, ~3s, no Docker needed
 make up       # Kafka, Mongo, kafka-ui, the producer
 ```
 
@@ -153,8 +153,8 @@ make cluster-batch DATE=...    # the same job, distributed, zero code changes
 ### Running the tests
 
 ```bash
-make test        #  69 unit tests, ~2s, no JVM
-make test-spark  # 116 Spark tests, ~75s
+make test        #  81 unit tests, ~3s, no JVM
+make test-spark  # 119 Spark tests, ~90s
 make test-e2e    #   9 end-to-end against real Kafka + Mongo containers, ~4 min
 ```
 
@@ -188,8 +188,8 @@ src/skylake/
   quality/          # data-quality checks, and the gate that blocks publication
   query/            # DuckDB over the Delta tables
   serving/          # FastAPI read API + Streamlit dashboard
-tests/unit/         #  69 — pure functions, seeded and deterministic
-tests/spark/        # 116 — DataFrame transformations against a local JVM
+tests/unit/         #  81 — pure functions, seeded and deterministic
+tests/spark/        # 119 — DataFrame transformations against a local JVM
 tests/e2e/          #   9 — the whole pipeline against real Kafka + Mongo containers
 ```
 

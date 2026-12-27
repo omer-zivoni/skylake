@@ -62,7 +62,7 @@ class CheckResult:
 def check_no_null_keys(gold: DataFrame) -> CheckResult:
     """``station_id`` and ``dt`` identify a row. Neither may be null.
 
-    Worked example — the other checks follow this shape: measure, compare, return a
+    Every check in this module has the same shape: measure, compare, and return a
     ``CheckResult`` whose ``detail`` says what was actually observed.
 
     ``detail`` matters as much as ``passed``. "check failed" sends someone to read the
@@ -84,10 +84,11 @@ def check_unique_key(gold: DataFrame) -> CheckResult:
     A duplicate here means the upsert would silently overwrite rather than insert, so
     one of the two rows would vanish without anything reporting it.
 
-    Hints:
-      - total rows versus ``.select(...).distinct().count()``.
-      - Gather both in **one** action if you can — see INCIDENTS §3 for why two counts
-        over the same DataFrame is a habit worth breaking.
+    Measured as total rows minus distinct ``(station_id, dt)`` pairs, which is two
+    separate actions over ``gold``. INCIDENTS §3 is the argument against exactly that
+    habit — but it applies to a *live* source, where two actions read two different
+    snapshots. ``gold`` here is a committed Delta version and will not move underneath
+    the check, so the two counts describe the same table.
     """
     uniqs = gold.select(F.col("station_id"), F.col("dt")).distinct().count()
     total = gold.count()

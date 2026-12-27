@@ -20,10 +20,9 @@ standard answer to "how do you get correctness out of an at-least-once sink?".
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pymongo import UpdateOne
-from pyspark.sql import DataFrame
-from pyspark.sql import functions as F
-from pyspark.sql.window import Window
 
 from skylake.common.mongo import (
     DATABASE,
@@ -32,6 +31,15 @@ from skylake.common.mongo import (
     ensure_indexes,
     mongo_client,
 )
+
+# pyspark is imported inside the two functions that need it at runtime, not at module
+# scope. ``latest_operations`` and ``metrics_operations`` are pure dict-shuffling and
+# tests/unit covers them without a JVM -- but a module-level ``from pyspark.sql import
+# ...`` makes importing this file require pyspark whichever function you came for. CI
+# installs ``.[dev]`` without it, so collection aborted there while passing locally,
+# where ``.[dev,spark]`` hid the problem.
+if TYPE_CHECKING:
+    from pyspark.sql import DataFrame
 
 #: How long after a window closes we still accept records for it. Beyond this, Spark
 #: drops the record and forgets the window's state.
@@ -64,11 +72,11 @@ def latest_per_station(batch: DataFrame) -> DataFrame:
     case that exposes the difference: it arrives *now* but describes *then*, and must
     never overwrite a fresher reading.
 
-    Hints:
-      - ``Window.partitionBy("station_id").orderBy(desc("observed_at"))`` then
-        ``row_number() == 1`` is the readable way to say "the newest per group".
-      - A window function needs ``from pyspark.sql.window import Window``.
+    ``row_number()`` over a window partitioned by station and ordered by descending
+    ``observed_at``, keeping rank 1, is the readable way to say "newest per group".
     """
+    from pyspark.sql import functions as F
+    from pyspark.sql.window import Window
 
     window_s_i = Window.partitionBy("station_id").orderBy(F.desc("observed_at"))
 
@@ -95,7 +103,7 @@ def five_minute_metrics(observations: DataFrame) -> DataFrame:
         max_wind_ms   DOUBLE
         reading_count BIGINT
 
-    The watermark is the point of this function, so get the order right::
+    The watermark is the point of this function, and the order matters::
 
         .withWatermark("observed_at", WATERMARK)   # declare the lateness tolerance
         .groupBy(window("observed_at", WINDOW), "station_id")
@@ -106,14 +114,12 @@ def five_minute_metrics(observations: DataFrame) -> DataFrame:
     finished, emit it, and free the state. Without a watermark, an append-mode
     aggregation either refuses to start or keeps every window open forever.
 
-    ``window(...)`` returns a struct with ``start`` and ``end``. Flatten it — a nested
-    struct would land in Mongo as a sub-document, and the index is on a top-level field.
-
-    Hints:
-      - ``F.window("observed_at", "5 minutes")`` for tumbling windows (no slide).
-      - ``F.avg``, ``F.min``, ``F.max``, ``F.count`` inside ``.agg(...)``, each aliased.
-      - ``F.col("window.start").alias("window_start")`` to flatten.
+    ``F.window(col, "5 minutes")`` with no slide argument gives tumbling windows, and it
+    returns a *struct* with ``start`` and ``end``. That struct is flattened here, because
+    a nested one lands in Mongo as a sub-document and the unique index is on a top-level
+    ``window_start``.
     """
+    from pyspark.sql import functions as F
 
     return (
         observations.withWatermark("observed_at", WATERMARK)
@@ -146,14 +152,11 @@ def latest_operations(rows: list[dict]) -> list[UpdateOne]:
     **Guard against going backwards.** A replayed batch, or a late record that slipped
     through, can carry an *older* ``observed_at`` than what is already stored. Writing it
     would move the "latest" reading backwards in time, which is worse than doing nothing.
-    A filter on the ``_id`` alone cannot express that; the filter has to say "this
-    document, and only if what it holds is older than what I have".
+    A filter on the ``_id`` alone cannot express that, so the filter says "this document,
+    and only if what it holds is older than what I have" -- the ``$lt`` below.
 
-    Hint: a Mongo filter is a dict, and it can contain more than ``_id``. Look at
-    ``$lt``, and think about what happens on the very first write when the field does
-    not exist yet.
-
-    See ``metrics_operations`` below for the shape of an ``UpdateOne``.
+    The first write is the case worth checking: no document exists, so the ``$lt`` cannot
+    match, and it is ``upsert=True`` that inserts it rather than the filter matching.
     """
     return [
         UpdateOne(
@@ -176,8 +179,6 @@ def latest_operations(rows: list[dict]) -> list[UpdateOne]:
 
 def metrics_operations(rows: list[dict]) -> list[UpdateOne]:
     """Turn windowed metrics into idempotent Mongo upserts.
-
-    Worked example -- ``latest_operations`` follows the same shape.
 
     No ordering guard is needed here: a window's aggregate is a pure function of the
     records in it, so recomputing it yields the same answer or a *more complete* one as

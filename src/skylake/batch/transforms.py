@@ -59,11 +59,10 @@ def deduplicate(bronze: DataFrame) -> DataFrame:
     Order by ``kafka_offset``: it is monotonic within a partition and unique across the
     topic, so "first arrival wins" is both meaningful and reproducible.
 
-    Hints:
-      - ``Window.partitionBy("station_id", "observed_at").orderBy("kafka_offset")``
-      - ``row_number()``, keep 1, drop the helper column.
-      - ``dropDuplicates(["station_id", "observed_at"])`` is shorter and *non-deterministic*
-        about which row survives. Avoid it here, and be able to say why.
+    ``dropDuplicates(["station_id", "observed_at"])`` would be one line instead of five,
+    and is rejected for precisely that reason: it does not say which row survives, and
+    Spark does not promise the same one twice. ``row_number()`` over an explicit window
+    costs four extra lines and buys a reproducible table.
     """
     return (
         bronze.withColumn(
@@ -97,11 +96,14 @@ def flag_quality(observations: DataFrame) -> DataFrame:
     A null measurement is **not** invalid. Nulls are absent, not wrong, and the rows
     that reach silver have already passed the Step 3 required-field check.
 
-    Hints:
-      - ``col(f).between(lo, hi)`` is readable, and null-safe in the way you want:
-        ``null.between(...)`` is null, not false.
-      - Build the flag with a ``when(...).when(...)`` chain over VALID_RANGES.
-      - ``is_valid`` is true when nothing failed — i.e. when the flag is null.
+    ``between`` is what makes that work: ``null.between(lo, hi)`` is null rather than
+    false, so a ``when`` on it never matches and an absent reading falls through the
+    chain untouched. ``is_valid`` is then derived from the flag rather than computed
+    separately, so the two can never disagree.
+
+    The chain names each field explicitly instead of looping over ``VALID_RANGES``.
+    Driving it from the dict would be shorter, but the explicit version is the one that
+    reads like the contract it enforces -- see docs/DECISIONS.md.
     """
     return observations.withColumn(
         "quality_flag",
@@ -150,11 +152,11 @@ def daily_metrics(silver: DataFrame) -> DataFrame:
     This is where Tel Aviv's 41 °C live average becomes a defensible 14 °C: the speed
     layer averaged the 999s, gold excludes them and says so.
 
-    Hints:
-      - ``F.when(col("is_valid"), col("temp_c"))`` gives null for invalid rows, and the
-        aggregate functions skip nulls — so one expression does both jobs.
-      - ``F.count("*")`` for all rows; ``F.sum(col("is_valid").cast("int"))`` for valid.
-      - ``F.round(..., 1)`` on the percentage.
+    The asymmetry is implemented by ``F.when(col("is_valid"), col(measure))``, which
+    yields null for an invalid row. Spark's aggregates skip nulls, so that one
+    expression excludes the bad readings from ``min``/``max``/``avg``/``sum`` while
+    ``F.count("*")`` alongside it still counts every row. No filter is applied anywhere,
+    which is why the denominator survives.
     """
     valid_temp = F.when(F.col("is_valid"), F.col("temp_c"))
     valid_wind = F.when(F.col("is_valid"), F.col("wind_speed_ms"))
