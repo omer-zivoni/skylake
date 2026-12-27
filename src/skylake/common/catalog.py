@@ -37,28 +37,10 @@ class Layer(str, Enum):
         return list(Layer).index(self)
 
 
-class Kind(str, Enum):
-    """Facts and dimensions obey different rules, so the catalog has to know which.
-
-    Added when `silver.station_dim` failed two checks that had been written assuming
-    every table was a fact: "only bronze has no upstream" and "everything is partitioned
-    by date". Both are true of facts and neither is true of a dimension -- it is sourced
-    from a reference registry rather than from the layer above, and eight rows do not
-    want partitioning.
-
-    The rules were too crude, not the dimension. A layer contract that cannot express
-    "this is a dimension" will be worked around rather than obeyed.
-    """
-
-    FACT = "fact"
-    DIMENSION = "dimension"
-
-
 @dataclass(frozen=True)
 class Table:
     name: str
     layer: Layer
-    kind: Kind
     relative_path: str
     #: Partition columns, in order. Empty for an unpartitioned table.
     partition_by: tuple[str, ...]
@@ -83,7 +65,6 @@ def data_dir() -> str:
 TABLES: dict[str, Table] = {
     "bronze.observations": Table(
         name="bronze.observations",
-        kind=Kind.FACT,
         layer=Layer.BRONZE,
         relative_path="bronze/observations",
         partition_by=("dt",),
@@ -96,7 +77,6 @@ TABLES: dict[str, Table] = {
     ),
     "silver.observations": Table(
         name="silver.observations",
-        kind=Kind.FACT,
         layer=Layer.SILVER,
         relative_path="silver/observations",
         partition_by=("dt",),
@@ -107,24 +87,8 @@ TABLES: dict[str, Table] = {
             "joined, bad readings flagged rather than removed."
         ),
     ),
-    "silver.station_dim": Table(
-        name="silver.station_dim",
-        kind=Kind.DIMENSION,
-        layer=Layer.SILVER,
-        relative_path="silver/station_dim",
-        partition_by=(),  # eight rows; partitioning would be pure overhead
-        reads_from=(),  # from the station registry, outside the lake
-        retention_days=None,  # the history IS the table
-        description=(
-            "Slowly-changing dimension, type 2. One row per (station, period of "
-            "validity): when a station's metadata changes the old row is closed and a "
-            "new one opened, so a historical rebuild sees the values that were true "
-            "at the time."
-        ),
-    ),
     "gold.daily_station_metrics": Table(
         name="gold.daily_station_metrics",
-        kind=Kind.FACT,
         layer=Layer.GOLD,
         relative_path="gold/daily_station_metrics",
         partition_by=("dt",),

@@ -15,10 +15,7 @@ import re
 import pytest
 
 from skylake.common import catalog
-from skylake.common.catalog import TABLES, Kind, Layer
-
-FACTS = sorted(n for n, t in TABLES.items() if t.kind is Kind.FACT)
-DIMENSIONS = sorted(n for n, t in TABLES.items() if t.kind is Kind.DIMENSION)
+from skylake.common.catalog import TABLES, Layer
 
 SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "skylake"
 
@@ -55,22 +52,18 @@ def test_no_table_skips_a_layer(name):
         )
 
 
-@pytest.mark.parametrize("name", FACTS)
-def test_only_bronze_facts_have_no_upstream(name):
-    """Every fact is fed by the layer above it, except the entry point.
+def test_only_bronze_has_no_upstream(name=None):
+    """Everything is fed by the layer above it, except the entry point.
 
-    A silver or gold *fact* with no declared upstream is either reading from outside the
+    A silver or gold table with no declared upstream is either reading from outside the
     lake -- which should go through bronze -- or has an undeclared dependency, which
     makes the catalog a lie.
-
-    Dimensions are exempt: they come from a reference registry, not from the layer
-    above, and routing eight rows through bronze to satisfy a rule would be ceremony.
     """
-    table = TABLES[name]
-    if table.layer is Layer.BRONZE:
-        assert table.reads_from == (), f"{name} is bronze but reads {table.reads_from}"
-    else:
-        assert table.reads_from, f"{name} is a {table.layer.value} fact but reads nothing"
+    for table in TABLES.values():
+        if table.layer is Layer.BRONZE:
+            assert table.reads_from == (), f"{table.name} is bronze but reads {table.reads_from}"
+        else:
+            assert table.reads_from, f"{table.name} is {table.layer.value} but reads nothing"
 
 
 def test_the_dag_is_acyclic():
@@ -122,20 +115,13 @@ def test_no_module_builds_a_table_path_by_hand():
 # --- declarations that must stay true ---------------------------------------------
 
 
-@pytest.mark.parametrize("name", FACTS)
-def test_every_fact_is_partitioned_by_date(name):
+@pytest.mark.parametrize("name", sorted(TABLES))
+def test_every_table_is_partitioned_by_date(name):
     """Every table in this lake is time-series, and every maintenance operation --
     backfill, retention, OPTIMIZE -- is scoped to a day. A table partitioned some other
     way would need all three reconsidered, so it should be a deliberate decision rather
     than an accident."""
     assert TABLES[name].partition_by == ("dt",)
-
-
-@pytest.mark.parametrize("name", DIMENSIONS)
-def test_dimensions_are_not_partitioned(name):
-    """A dimension is small by definition. Partitioning eight rows would create more
-    directories than data and slow every join that reads it."""
-    assert TABLES[name].partition_by == ()
 
 
 def test_retention_increases_down_the_layers():
