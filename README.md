@@ -10,12 +10,15 @@ data is **wrong** — malformed, duplicated, 45 minutes late, or quietly in the 
 Every design decision here exists to handle one of those cases, and every one of them has
 a test.
 
-> **Status: Steps 0–8 complete.** Kafka → Spark → {bronze, DLQ, Mongo} → silver → gold,
-> behind a quality gate that refuses to publish, with a read API and a reconciliation
-> job. **209 tests** and five verification scripts — see *See it work* below.
+> **Status: Steps 0–8, 10 and 11 complete; Step 9 (the write-up) is the last one.**
+> Kafka → Spark → {bronze, DLQ, Mongo} → silver → gold, behind a quality gate that
+> refuses to publish, with a read API, a reconciliation job, an enforced medallion
+> catalog, an SCD2 station dimension, and the same gold table built twice — once in
+> PySpark and once in dbt. **209 tests** and five verification scripts — see
+> *See it work* below.
 >
 > **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found.
-> Eight of ten failures raised no error at the time; one filled a 413 GB disk.
+> Eight of eleven failures raised no error at the time; one filled a 413 GB disk.
 >
 > **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
 > its columns and its layer contract.
@@ -184,7 +187,7 @@ src/skylake/
   common/           # config, the Observation contract, Spark + Mongo clients
   ingest/           # simulator, Open-Meteo client, chaos injector, Kafka producer
   streaming/        # bronze job, validation + DLQ, Mongo serving layer
-  batch/            # silver, gold, backfill, reconciliation
+  batch/            # silver, gold, backfill, reconciliation, SCD2 dimension
   quality/          # data-quality checks, and the gate that blocks publication
   query/            # DuckDB over the Delta tables
   serving/          # FastAPI read API + Streamlit dashboard

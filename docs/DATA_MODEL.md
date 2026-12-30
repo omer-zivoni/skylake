@@ -1,6 +1,6 @@
 # Data model
 
-Every table and collection in the project as of Step 5, what it is for, and what each
+Every table and collection in the project, what it is for, and what each
 layer is allowed to do. Column lists are the authoritative ones — if the code and this
 file disagree, the code is right and this file is a bug.
 
@@ -12,7 +12,7 @@ weather.obs.raw ──▶  bronze.observations ──┐
 weather.obs.dlq ◀──  (rejects)             └──▶ metrics_5min    (live, per window)
                             │
                             ▼
-                     silver.observations
+                     silver.observations ◀── silver.station_dim (SCD2)
                             │
                             ▼
                      gold.daily_station_metrics ──────▶ metrics_daily
@@ -92,14 +92,39 @@ ones that went to the DLQ, and they are missing because there was no row to writ
 | `dt` | date | partition column |
 
 **What changed from bronze:** duplicates collapsed on `(station_id, observed_at)`,
-station metadata joined, quality flagged. **Nothing was deleted** — a 999 °C reading is
+station metadata joined **as of `observed_at`** (see `silver.station_dim` below),
+quality flagged. **Nothing was deleted** — a 999 °C reading is
 still here, carrying `is_valid = false`. Deleting it would make a broken sensor
 indistinguishable from a quiet one.
 
 **What was dropped:** the Kafka coordinates, `raw_value`, `parse_ok`, `source`,
 `schema_version`, `wind_dir_deg`. Silver is a modelling layer, not an audit trail;
 bronze keeps the provenance. *(Arguable — keeping `kafka_offset` would let a silver row
-be traced back to its message. Worth revisiting in Step 10.)*
+be traced back to its message. Still open — see MEDALLION.md "Still to do".)*
+
+### `silver.station_dim` — `data/silver/station_dim`
+
+**The station registry, with history.** Slowly-changing dimension, type 2: one row per
+*(station, period of validity)*. Not partitioned — eight stations, a handful of versions.
+
+| Column | Type | |
+|---|---|---|
+| `station_id` | string | the key. Not a tracked attribute: a change to it is a different station |
+| `station_name` `lat` `lon` `elevation_m` | | the tracked attributes. A change to any one opens a new version |
+| `valid_from` | timestamp | when this version became true |
+| `valid_to` | timestamp | when it stopped. `9999-12-31` while open — **a sentinel, not null** |
+| `is_current` | boolean | `valid_to == 9999-12-31`, materialised so filters do not have to know the sentinel |
+
+Refreshed by `make dimension`, which folds the current registry into the history. The
+silver job joins **as of the observation** — `observed_at >= valid_from AND < valid_to` —
+so rebuilding last March uses March's elevation rather than today's.
+
+The periods abut exactly: `valid_to` of one version equals `valid_from` of the next. A
+gap would lose observations; an overlap would duplicate them.
+
+**What it may not do:** be overwritten in place. Closing a row is how a change is
+recorded; editing one is how history is lost. A retired station keeps its closed row,
+because its observations are still in the lake and still need something to join to.
 
 ### `gold.daily_station_metrics` — `data/gold/daily_station_metrics`
 
