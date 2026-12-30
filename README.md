@@ -14,7 +14,7 @@ a test.
 > Kafka → Spark → {bronze, DLQ, Mongo} → silver → gold, behind a quality gate that
 > refuses to publish, with a read API, a reconciliation job, an enforced medallion
 > catalog, an SCD2 station dimension, and the same gold table built twice — once in
-> PySpark and once in dbt. **209 tests** and five verification scripts — see
+> PySpark and once in dbt. **210 tests** and five verification scripts — see
 > *See it work* below.
 >
 > **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found.
@@ -157,7 +157,7 @@ make cluster-batch DATE=...    # the same job, distributed, zero code changes
 
 ```bash
 make test        #  81 unit tests, ~3s, no JVM
-make test-spark  # 119 Spark tests, ~90s
+make test-spark  # 120 Spark tests, ~110s
 make test-e2e    #   9 end-to-end against real Kafka + Mongo containers, ~4 min
 ```
 
@@ -192,7 +192,7 @@ src/skylake/
   query/            # DuckDB over the Delta tables
   serving/          # FastAPI read API + Streamlit dashboard
 tests/unit/         #  81 — pure functions, seeded and deterministic
-tests/spark/        # 119 — DataFrame transformations against a local JVM
+tests/spark/        # 120 — DataFrame transformations against a local JVM
 tests/e2e/          #   9 — the whole pipeline against real Kafka + Mongo containers
 ```
 
