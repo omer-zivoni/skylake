@@ -780,6 +780,34 @@ fewer rows, not an error.
 **Cost.** A magic value in the data, and a date arithmetic hazard if anything ever
 subtracts from it.
 
+### A station's first version opens at FAR_PAST
+
+**Decision.** `FAR_PAST = datetime(1970, 1, 1)`. The first version of any station starts
+there. Only a *change* opens a version at `effective_from`.
+
+**Why.** The dimension records when metadata was *true*, and for a first version nobody
+knows when that began — only that it is true now. Opening it at "now" means the dimension
+has no history before the day it was built, so every earlier observation joins to nothing
+and arrives with null metadata. The sentinels are now symmetric and both mean "unbounded
+as far as anyone knows": `FAR_FUTURE` for an unknown end, `FAR_PAST` for an unknown
+beginning.
+
+This applies to a station appearing later too, not just the initial load. Registries lag
+reality — a station registered today may have been reporting yesterday — and the rule is
+about a *station's* first version, not about the table being empty.
+
+**Rejected.** `effective_from` for every new row. It shipped, and
+[INCIDENTS.md §12](INCIDENTS.md) is what it cost: 33 of 922 silver rows with null station
+metadata, a passing quality gate, and a correct row count.
+
+**Rejected.** Making `as_of` fall back to the earliest version when an observation
+predates all of them. It would mask a genuinely unregistered station behind the same
+behaviour as a known-good one.
+
+**Cost.** A row claims its attributes were true since 1970, which is literally false. The
+same objection applies to `FAR_FUTURE` and is accepted for the same reason: a sentinel at
+an unbounded end is a statement about knowledge, not about history.
+
 ### The four cases collapse into two projections
 
 **Decision.** `apply_scd2` builds two DataFrames — `from_history` and `from_incoming` —

@@ -156,6 +156,47 @@ def check_completeness(gold: DataFrame, minimum_pct: float = MIN_COMPLETENESS_PC
     )
 
 
+def check_station_metadata_present(silver: DataFrame) -> CheckResult:
+    """Every silver row carries the station it belongs to. Severity ERROR.
+
+    A **silver-tier** check, unlike the rest of this module -- it runs on the modelling
+    layer, not on gold, because gold aggregates the metadata away and by then the
+    evidence is gone.
+
+    This exists because the as-of join against the station dimension is a *left* join.
+    When an observation predates every version of its station, the row survives with the
+    right count and null metadata: row counts reconcile, the gold gate passes all five
+    checks, and the data is hollow. That is not hypothetical -- see INCIDENTS.md 12,
+    where 33 of 922 rows arrived this way and nothing reported it.
+
+    Null metadata means one of two things, and both are worth stopping for: the
+    dimension is missing a version that should exist, or a station is in the lake that
+    nobody has registered.
+    """
+    orphans = silver.filter(F.col("station_name").isNull())
+    count = orphans.count()
+    if count == 0:
+        return CheckResult(
+            name="station_metadata_present",
+            passed=True,
+            severity=ERROR,
+            detail="every row resolved to a station version",
+        )
+
+    worst = orphans.groupBy("station_id").count().orderBy(F.col("count").desc()).first()
+    return CheckResult(
+        name="station_metadata_present",
+        passed=False,
+        severity=ERROR,
+        detail=(
+            f"{count} row(s) joined to no station version; worst is "
+            f"{worst['station_id']} with {worst['count']}. Either the dimension is "
+            f"missing a version, or the observation predates the dimension entirely "
+            f"-- run `make dimension`."
+        ),
+    )
+
+
 def check_volume_change(
     gold: DataFrame,
     previous: DataFrame | None,

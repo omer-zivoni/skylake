@@ -18,7 +18,7 @@ a test.
 > *See it work* below.
 >
 > **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found.
-> Eight of eleven failures raised no error at the time; one filled a 413 GB disk.
+> Nine of twelve failures raised no error at the time; one filled a 413 GB disk.
 >
 > **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
 > its columns and its layer contract.

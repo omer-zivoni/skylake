@@ -527,6 +527,114 @@ finds the tests' own bugs.
 
 ---
 
+## 12. The dimension had no history before the day it was built
+
+**Date:** 2026-12-30 · **Severity:** shipped to a public repo
+
+### Symptom
+
+None. Twelve dimension tests green, lint clean, the quality gate passing all five checks,
+and the silver row count exactly right: **922 rows, matching bronze-distinct**. The batch
+job printed nothing unusual.
+
+The problem appeared only when the table was actually queried, which happened *after* the
+merge had been pushed:
+
+```
+silver rows for 2026-12-30 : 922
+with NULL station_name     :  33
+```
+
+### Diagnosis
+
+The 33 rows were not random. They were exactly the rows observed before the dimension's
+`valid_from`:
+
+```
+dimension valid_from : 2026-12-30 23:06:37
+observations         : 22:22:22  ->  23:07:42
+
+rows observed BEFORE valid_from : 33
+rows with NULL station_name     : 33      <- the same 33
+null rows span                  : 43.9 to 44.2 minutes earlier
+```
+
+Forty-four minutes. Those are the `late_event` records — the chaos injector's
+45-minute-backdated ones.
+
+### Root cause
+
+`apply_scd2` opened a station's first version at `effective_from`, meaning *now*. The
+as-of join requires `observed_at >= valid_from`, so **every observation older than the
+moment `make dimension` was first run matched no version at all.** The dimension had no
+history before the day it was created, which defeats the one thing SCD2 exists for.
+
+The join is a LEFT join, so nothing was dropped. The rows survived with the correct count
+and hollow metadata.
+
+### Why nothing caught it
+
+Three independent safety nets, all silent:
+
+- **12 dimension tests.** `test_an_empty_history_opens_a_row_for_every_station` asserted
+  `valid_from == T1` — it *encoded the bug as the specification*. No test used an
+  observation older than the dimension, so the case did not exist.
+- **The quality gate**, all five checks passing. `completeness_pct` measures `is_valid`,
+  which is about range checks on *measurements*. Nothing looked at the joined metadata.
+- **Row-count reconciliation.** 922 silver = 922 bronze-distinct. The invariant this
+  project leans on hardest was satisfied, because a left join preserves cardinality
+  whether or not it matches anything.
+
+The tell was already in the repo. `jobs.py`'s fallback path — written earlier, by the same
+hand — uses `datetime(1970, 1, 1)` for `valid_from`, because the first version obviously
+has to reach backwards. The same rule was not applied inside `apply_scd2`.
+
+### Fix
+
+`FAR_PAST = datetime(1970, 1, 1)`. A **station's first version** opens there; only a
+*change* opens at `effective_from`:
+
+```python
+F.when(in_history, F.lit(effective_from)).otherwise(F.lit(FAR_PAST)).alias("valid_from")
+```
+
+The sentinels are now symmetric, and both mean *"unbounded as far as anyone knows"*:
+`FAR_FUTURE` says we do not know when this version ends, `FAR_PAST` says we do not know
+when the first one began. Only a change has a knowable moment.
+
+Two tests changed to match, and both had asserted the wrong thing. A third was added for
+the case none of them covered: an observation older than the dimension must still resolve.
+
+And a check, because tests were not what was missing —
+`check_station_metadata_present` runs on **silver**, not gold, since gold aggregates the
+metadata away and by then the evidence is gone. It blocks the batch rather than warning.
+
+### The second-order problem
+
+Fixing the code does not fix the table. Re-running `make dimension` left `valid_from` at
+`21:06:37`, because to SCD2 nothing had changed — and not rewriting history is the whole
+point of type 2. **The dimension had to be dropped and rebuilt**, which is only safe
+because it is derived from the registry and held no closed versions yet. Had it already
+accumulated real history, this would have been a migration rather than a `rm -rf`.
+
+### Lessons
+
+- **A left join preserves your row count whether or not it matched.** Cardinality
+  invariants cannot see a hollow row. That is exactly why they felt so reassuring here.
+- **A test can encode the bug.** Twelve green tests described behaviour nobody had
+  checked against reality, and the one assertion at the centre of it was simply wrong.
+  Tests verify code against your understanding; they are silent when the understanding is
+  what is broken.
+- **Sentinels should be symmetric.** The unbounded end was handled carefully and the
+  unbounded *beginning* was not considered at all — and asymmetry in a design is where
+  the unexamined case hides.
+- **A fix to a historical table is not a code change.** Type 2 refuses to rewrite the
+  past, so correcting a dimension means a deliberate rebuild or migration.
+- The bug was found by **running it against real data and looking at the output** — the
+  one verification step still outstanding when the merge was pushed.
+
+---
+
 ## What these have in common
 
 | Incident | Did it raise an error? | How was it found? |
@@ -542,8 +650,9 @@ finds the tests' own bugs.
 | 9. Unflushed trailing windows | no | the reconciliation, on its first run |
 | 10. Float summation order | the test failed, loudly | building the same table twice |
 | 11. Spec bugs | yes, once executed | running the spec |
+| 12. Dimension had no past | no — *everything* was green | querying the table it produced |
 
-Eight of eleven produced no error at the moment they were introduced. The one defence that
+Nine of twelve produced no error at the moment they were introduced. The one defence that
 worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second
 implementation. Tests verify a function against your understanding of it. Only an

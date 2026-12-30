@@ -24,6 +24,7 @@ from pyspark.sql import functions as F
 from skylake.batch.transforms import daily_metrics, deduplicate, flag_quality
 from skylake.common import spark as spark_common
 from skylake.common.mongo import DATABASE, mongo_client
+from skylake.quality.checks import check_station_metadata_present
 from skylake.quality.runner import gate
 
 METRICS_DAILY = "metrics_daily"
@@ -114,6 +115,17 @@ def build_silver(spark: SparkSession, day: date) -> int:
     )
     silver.cache()
     count = silver.count()
+
+    # Silver-tier gate. Checked here rather than in build_gold because gold aggregates
+    # the station metadata away -- by then a hollow row is indistinguishable from a
+    # good one. Raises rather than returning, so a broken dimension stops the batch
+    # instead of quietly producing gold from rows that resolved to nothing.
+    metadata = check_station_metadata_present(silver)
+    print(f"  {metadata}")
+    if metadata.blocking:
+        silver.unpersist()
+        raise ValueError(f"silver for {day.isoformat()} was NOT written: {metadata.detail}")
+
     _write_day(silver, spark_common.silver_path(), day)
     silver.unpersist()
     return count

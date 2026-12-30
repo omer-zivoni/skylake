@@ -11,7 +11,7 @@ from datetime import datetime
 
 import pytest
 
-from skylake.batch.dimension import DIM_SCHEMA, FAR_FUTURE, apply_scd2, as_of
+from skylake.batch.dimension import DIM_SCHEMA, FAR_FUTURE, FAR_PAST, apply_scd2, as_of
 
 pytestmark = pytest.mark.spark
 
@@ -57,10 +57,18 @@ def rows_for(df, station_id):
 
 
 def test_an_empty_history_opens_a_row_for_every_station(spark):
+    """The first version reaches back to FAR_PAST, not to effective_from.
+
+    This assertion used to read ``== T1``, and it was wrong. Opening a station's first
+    version at "now" means the dimension has no history before the day it was built, so
+    every observation older than that joins to nothing and arrives with null metadata.
+    Twelve green tests did not notice, because none of them had an observation older
+    than the dimension. INCIDENTS.md 12.
+    """
     result = apply_scd2(empty(spark), incoming(spark, [("A", "Alpha", 10.0)]), T1)
     (row,) = result.collect()
     assert row["station_id"] == "A"
-    assert row["valid_from"] == T1
+    assert row["valid_from"] == FAR_PAST, "the first version does not cover earlier facts"
     assert row["valid_to"] == FAR_FUTURE
     assert row["is_current"] is True
 
@@ -151,11 +159,25 @@ def test_only_the_current_row_is_ever_closed(spark):
 
 
 def test_a_new_station_is_added_without_disturbing_the_others(spark):
+    """B's first version reaches back to FAR_PAST even though history was not empty.
+
+    The rule is about a *station's* first version, not about the table being empty. A
+    station registered today may have been reporting since yesterday -- registries lag
+    reality -- and opening its first version at ``effective_from`` would orphan exactly
+    those facts. That is the same bug as INCIDENTS.md 12, just rarer and therefore
+    harder to find.
+
+    The sentinels are symmetric and both mean "unbounded as far as anyone knows":
+    FAR_FUTURE says we do not know when this version ends, FAR_PAST says we do not know
+    when the first one began. Only a *change* has a knowable moment, and that is the
+    one case that uses effective_from.
+    """
     before = history(spark, [("A", "Alpha", 10.0, T1, FAR_FUTURE)])
     result = apply_scd2(before, incoming(spark, [("A", "Alpha", 10.0), ("B", "Bravo", 5.0)]), T2)
-    assert len(rows_for(result, "A")) == 1
+    assert len(rows_for(result, "A")) == 1, "adding B disturbed A"
     (b,) = rows_for(result, "B")
-    assert b["valid_from"] == T2 and b["is_current"] is True
+    assert b["valid_from"] == FAR_PAST
+    assert b["is_current"] is True
 
 
 def test_a_retired_station_is_closed_not_deleted(spark):
@@ -203,6 +225,26 @@ def test_an_observation_gets_the_values_that_were_true_at_the_time(spark):
     by_date = {r["observed_at"]: r["elevation_m"] for r in as_of(dim, observations).collect()}
     assert by_date[datetime(2026, 4, 1)] == 10.0, "March used today's elevation"
     assert by_date[datetime(2026, 7, 1)] == 25.0
+
+
+def test_an_observation_older_than_the_dimension_still_gets_its_metadata(spark):
+    """THE ONE THAT SHIPPED BROKEN.
+
+    A 45-minute-late record is observed before the dimension was ever built. It must
+    still join to the station's first version -- which is the whole reason that version
+    starts at FAR_PAST.
+
+    The failure mode this guards is silent: the join is a left join, so the row survives
+    with the right count and null metadata. Row counts match, the quality gate passes,
+    and the data is hollow.
+    """
+    dim = apply_scd2(empty(spark), incoming(spark, [("A", "Alpha", 10.0)]), T2)
+    observations = spark.createDataFrame([("A", T1)], "station_id STRING, observed_at TIMESTAMP")
+    (row,) = as_of(dim, observations).collect()
+    assert row["station_name"] == "Alpha", (
+        "an observation older than the dimension lost its metadata"
+    )
+    assert row["elevation_m"] == 10.0
 
 
 def test_the_as_of_join_does_not_multiply_the_facts(spark):

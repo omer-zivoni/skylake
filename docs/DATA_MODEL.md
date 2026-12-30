@@ -111,7 +111,7 @@ be traced back to its message. Still open — see MEDALLION.md "Still to do".)*
 |---|---|---|
 | `station_id` | string | the key. Not a tracked attribute: a change to it is a different station |
 | `station_name` `lat` `lon` `elevation_m` | | the tracked attributes. A change to any one opens a new version |
-| `valid_from` | timestamp | when this version became true |
+| `valid_from` | timestamp | when this version became true. A station's **first** version starts at `1970-01-01`, not at the moment the dimension was built — see INCIDENTS §12 |
 | `valid_to` | timestamp | when it stopped. `9999-12-31` while open — **a sentinel, not null** |
 | `is_current` | boolean | `valid_to == 9999-12-31`, materialised so filters do not have to know the sentinel |
 

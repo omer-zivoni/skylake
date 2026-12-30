@@ -33,6 +33,18 @@ from pyspark.sql import functions as F
 #: real timestamp so range joins need no null handling.
 FAR_FUTURE = datetime(9999, 12, 31, 0, 0, 0)
 
+#: Where a station's **first** version starts.
+#:
+#: Not ``effective_from``. The dimension records when metadata was true, and for a
+#: station's first version nobody knows when that began -- all we know is that it is
+#: true now. Opening it at "now" orphans every observation older than the moment the
+#: dimension was first built: the as-of join matches nothing and the fact comes back
+#: with null metadata.
+#:
+#: That is not hypothetical. It shipped. See INCIDENTS.md 12 -- 33 of 922 silver rows,
+#: exactly the 45-minute-late records, with null station_name and a passing quality gate.
+FAR_PAST = datetime(1970, 1, 1, 0, 0, 0)
+
 #: Attributes whose change opens a new version. `station_id` is the key, so it is not
 #: here; a change to it is a different station, not a new version of this one.
 TRACKED = ("station_name", "lat", "lon", "elevation_m")
@@ -121,7 +133,11 @@ def apply_scd2(history: DataFrame, incoming: DataFrame, effective_from: datetime
     from_incoming = joined.where(in_incoming & (~in_history | changed)).select(
         "station_id",
         *(F.col(f"i.{field}").alias(field) for field in TRACKED),
-        F.lit(effective_from).alias("valid_from"),
+        # A station's first version reaches back to FAR_PAST; a new version of an
+        # existing station starts when the change happened. `in_history` is exactly
+        # that distinction -- it is false only for a station being seen for the
+        # first time.
+        F.when(in_history, F.lit(effective_from)).otherwise(F.lit(FAR_PAST)).alias("valid_from"),
         F.lit(FAR_FUTURE).alias("valid_to"),
         F.lit(True).alias("is_current"),
     )
