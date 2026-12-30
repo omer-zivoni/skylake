@@ -764,6 +764,77 @@ was itself wrong. **A specification nobody has executed is a hypothesis.**
 
 ---
 
+## 9. The station dimension (SCD2)
+
+### `valid_to` is a sentinel, not null
+
+**Decision.** An open row carries `9999-12-31`, not NULL.
+
+**Why.** The as-of join is then a plain range comparison. With NULL every join site
+needs `(valid_to IS NULL OR observed_at < valid_to)` — easy to write, easy to forget,
+and forgetting it silently drops every *current* row. The failure is invisible: you get
+fewer rows, not an error.
+
+**Rejected.** NULL, which is the more common convention and reads as "unbounded".
+
+**Cost.** A magic value in the data, and a date arithmetic hazard if anything ever
+subtracts from it.
+
+### The four cases collapse into two projections
+
+**Decision.** `apply_scd2` builds two DataFrames — `from_history` and `from_incoming` —
+and unions them with the already-closed rows.
+
+**Why.** Three of the four documented cases share a shape: take the attributes from the
+history side, keep the original `valid_from`, and differ only in `valid_to` and
+`is_current`. A `when` covers that difference. Only `changed` emits two rows from one
+joined row, and a projection is strictly one-to-one — which is the irreducible reason
+there is a union at all rather than a single select.
+
+**Rejected.** *Five separate projections*, one per case, which maps 1:1 onto the
+docstring's table and the test names. Genuinely more readable as a teaching artefact,
+and twice the code.
+
+**Rejected.** *A nested `version(prefix, valid_from, valid_to, is_current, where)`
+helper.* It was written, and then removed. It earned its place at five call sites; at
+two it was advertising a symmetry that does not exist — one side *decides* its validity
+with a `when`, the other hardcodes "open from now". The argument that nearly saved it
+was keeping `TRACKED` as the single source of truth, until it turned out
+`*(F.col(f"h.{field}").alias(field) for field in TRACKED)` works inline in a plain
+`select`. A helper is for repetition you have, not repetition you anticipate.
+
+**Cost.** The reader has to see that three cases collapsed, which the docstring now
+states explicitly because the code no longer shows it.
+
+### `closing` is spelled out rather than inferred
+
+**Decision.** `closing = changed | ~in_incoming`, even though `changed` alone is already
+true for a retired station.
+
+**Why.** It is true for a reason nobody intends: a retired station's whole incoming side
+is null, and `~eqNullSafe(null, value)` is true. So `when(changed, ...)` closes retired
+rows correctly *by accident*. That is precisely the category this project keeps getting
+burned by — [INCIDENTS.md](INCIDENTS.md) records eight failures that raised no error, and
+code that works for an unintended reason is one refactor away from being one of them.
+
+**Rejected.** Relying on the null semantics, which is shorter and passes every test.
+
+**Cost.** One redundant term in a boolean expression.
+
+### Whole-history rewrite, not `MERGE`
+
+**Decision.** `apply_scd2` returns the complete new history and `refresh` overwrites the
+table.
+
+**Why.** It is a pure function of two DataFrames, so it is testable without a Delta table
+at all — the 12 tests in `tests/spark/test_dimension.py` need no filesystem. For eight
+stations the rewrite is free.
+
+**Rejected.** `DeltaTable.merge`, which is what this would be at a million rows so the
+untouched majority is not rewritten.
+
+**Cost.** Does not scale. Stated here rather than discovered later.
+
 ## Appendix A — how Delta Lake actually works
 
 Not a decision, but the mechanism several decisions above depend on, and the thing worth

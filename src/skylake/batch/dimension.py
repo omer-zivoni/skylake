@@ -24,8 +24,10 @@ sentinel makes the range join a plain ``BETWEEN`` that cannot be got wrong.
 from __future__ import annotations
 
 from datetime import datetime
+from functools import reduce
 
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 
 #: The "still open" end of a validity period. Far enough out to be unambiguous, and a
 #: real timestamp so range joins need no null handling.
@@ -71,24 +73,60 @@ def apply_scd2(history: DataFrame, incoming: DataFrame, effective_from: datetime
     want `DeltaTable.merge` so the untouched majority is not rewritten. The trade is
     worth stating out loud rather than discovering later.
 
-    Hints:
-      - Split ``history`` into the closed rows (passed through untouched) and the
-        current ones (the only rows this function reasons about).
-      - A full outer join of current-rows against ``incoming`` on ``station_id`` gives
-        you all four cases at once: matched, left-only (retired), right-only (new).
-      - ``reduce`` over ``TRACKED`` with ``|`` tells you whether anything changed. Use
-        ``~a.eqNullSafe(b)`` rather than ``a != b``: a null on either side must count as
-        a difference, and ``null != null`` is null, which ``where`` treats as false.
+    One full outer join of the current rows against ``incoming`` produces all four cases
+    at once -- matched, left-only (retired), right-only (new) -- and the four collapse
+    into **two** projections, because three of them share a shape:
 
-        PySpark has no ``isDistinctFrom``. Reaching for it is worse than a typo --
-        ``Column.__getattr__`` is overloaded for struct field access, so a misspelled
-        method silently becomes a Column referring to a field of that name, and the
-        error you get is ``'Column' object is not callable`` pointing at the call
-        rather than at the name.
-      - Build each case as its own DataFrame and ``unionByName`` them. Clearer than one
-        heroic select, and each piece can be eyeballed on its own.
+        from_history   every row that was current. Kept open if nothing changed,
+                       closed at effective_from if it changed or the station is gone.
+                       Covers unchanged, the closing half of changed, and retired.
+
+        from_incoming  every row that should be open from now: brand-new stations and
+                       the post-change version of changed ones.
+
+    ``changed`` is the only case emitting two rows from one joined row, and a projection
+    is strictly one-to-one -- which is the irreducible reason there is a union here at
+    all rather than a single select.
     """
-    raise NotImplementedError("Step 10: implement apply_scd2")
+
+    closed = history.filter(~F.col("is_current"))
+    current = history.filter(F.col("is_current"))
+
+    joined = current.alias("h").join(incoming.alias("i"), on="station_id", how="full_outer")
+
+    # station_id is merged by the join, so it is never null and cannot say which side
+    # matched. These test a column only one side could have filled.
+    in_history = F.col("h.valid_from").isNotNull()
+    in_incoming = F.col("i.station_name").isNotNull()
+
+    # eqNullSafe, not !=, so a change to or from null counts as a change.
+    changed = reduce(
+        lambda a, b: a | b,
+        (~F.col(f"h.{field}").eqNullSafe(F.col(f"i.{field}")) for field in TRACKED),
+    )
+    # `changed` is already true for a retired station -- its incoming side is all null --
+    # but relying on that would be working by accident. See docs/DECISIONS.md.
+    closing = changed | ~in_incoming
+
+    from_history = joined.where(in_history).select(
+        "station_id",
+        *(F.col(f"h.{field}").alias(field) for field in TRACKED),
+        # The original, not effective_from: reopening an unchanged row would turn a
+        # daily refresh into a daily version.
+        F.col("h.valid_from").alias("valid_from"),
+        F.when(closing, F.lit(effective_from)).otherwise(F.lit(FAR_FUTURE)).alias("valid_to"),
+        (~closing).alias("is_current"),
+    )
+
+    from_incoming = joined.where(in_incoming & (~in_history | changed)).select(
+        "station_id",
+        *(F.col(f"i.{field}").alias(field) for field in TRACKED),
+        F.lit(effective_from).alias("valid_from"),
+        F.lit(FAR_FUTURE).alias("valid_to"),
+        F.lit(True).alias("is_current"),
+    )
+
+    return closed.unionByName(from_history).unionByName(from_incoming)
 
 
 # --- plumbing ----------------------------------------------------------------------
