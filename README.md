@@ -10,7 +10,7 @@ data is **wrong** — malformed, duplicated, 45 minutes late, or quietly in the 
 Every design decision here exists to handle one of those cases, and every one of them has
 a test.
 
-> **Status: Steps 0–8, 10 and 11 complete; Step 9 (the write-up) is the last one.**
+> **Status: all 12 steps complete (0–11).**
 > Kafka → Spark → {bronze, DLQ, Mongo} → silver → gold, behind a quality gate that
 > refuses to publish, with a read API, a reconciliation job, an enforced medallion
 > catalog, an SCD2 station dimension, and the same gold table built twice — once in
@@ -223,6 +223,73 @@ Judgment is part of the deliverable, so here is what this project does *not* use
 | **Airflow** | One daily batch job parameterised by `--date` does not need a scheduler. Cron is the honest answer. | More than a handful of jobs, or real inter-task dependencies and retries. |
 | **Prometheus / Grafana** | Real value, but it would double the container count to observe a pipeline one person runs. | Production, or any pipeline someone else depends on. |
 | **An image per service** | One image with different commands: one Dockerfile, one dependency set, one rebuild. | Genuinely divergent dependency sets. |
+
+## What I'd change at 1000x scale
+
+Everything above is tuned for eight stations on one laptop. Most of it would survive a
+hundred times more data unchanged; these are the places that would not, and roughly in
+the order they'd break.
+
+### Things that break first
+
+| | Why it works here | What breaks | The fix |
+|---|---|---|---|
+| **`collect()` in `foreachBatch`** | `latest_per_station` reduces to at most 8 rows | the driver pulls the whole batch into its heap and OOMs | write from the executors — the Mongo Spark connector, or `foreachPartition` with a per-partition client |
+| **`F.broadcast(station_dim)`** | the dimension is 8 rows | every executor holds a copy; past ~100 MB the broadcast itself is the bottleneck | drop the hint and let the optimiser choose, or bucket both sides on `station_id` |
+| **`apply_scd2` rewrites the whole history** | eight stations, a handful of versions | rewriting a million unchanged rows to close three | `DeltaTable.merge` — stated in `DECISIONS.md §9` as the known ceiling, not discovered later |
+| **`spark.sql.shuffle.partitions = 8`** | absurd to use 200 on a laptop; 8 keeps the file count sane | 8 tasks for a terabyte shuffle | adaptive query execution, and stop hardcoding it |
+| **Local-filesystem Delta** | one writer, one machine, POSIX rename is atomic | object stores have no atomic rename, so concurrent writers can corrupt the log | S3/ADLS plus a commit coordinator — DynamoDB log store or a managed catalog |
+
+### Things that need a different answer, not a bigger one
+
+**Orchestration.** One `--date` job is honestly a cron line. At scale the questions
+change shape: which days failed, what do they block, how do I backfill ninety days
+without flooding the cluster, who gets paged. That's a DAG with dependencies and
+retries — Airflow or Dagster, and the choice stops being about the scheduler and starts
+being about the backfill semantics.
+
+**The serving store.** Mongo is one container. A real deployment means a replica set,
+and sharding on `station_id` since every query is already keyed that way. The upside of
+having built it as a *derived view* is that losing it is still an inconvenience rather
+than an incident — that property is worth more at scale than at this one.
+
+**DuckDB.** The benchmark here shows DuckDB beating Spark by **153x** on the gold table,
+because the data fits in memory and Spark is paying for a JVM and a scheduler it cannot
+amortise. That result inverts somewhere above a single machine's RAM. The lesson is not
+"DuckDB is fast", it's that **the right engine is a function of data size**, and the
+project is deliberately set up so either can read the same tables.
+
+**Lambda becomes a liability.** Two code paths computing the same numbers is the single
+biggest ongoing cost here — `make reconcile` exists precisely because they drift, and it
+measures a real **+8.6%** gap where the watermark dropped late records bronze kept. At
+eight stations that gap is a teaching aid. At scale it's two implementations of every
+business rule, and the question becomes whether to collapse to one streaming path and
+accept replay as the correction mechanism.
+
+### Things that would stay exactly as they are
+
+Worth saying, because "what I'd change" is only honest if something survives:
+
+- **The DLQ carrying `raw_value`.** This is what makes it a recovery system rather than
+  a logging system, and it gets *more* valuable with volume, not less.
+- **Flag, never delete.** Silver keeping a 999 °C reading with `is_valid = false` is a
+  modelling decision, not a scale decision.
+- **The quality gate refusing to publish.** Failing closed and keeping the last known
+  good is more defensible at scale, not less — the blast radius of a bad number grows
+  with the number of people reading it.
+- **The catalog tests.** They assert the shape of the project, run in milliseconds, and
+  need neither Spark nor data. Nothing about them cares how big the tables are.
+- **`OPTIMIZE`.** Already a scale fix: a reader on gold went from opening ~126 files
+  to 2. The small-files problem arrives earlier at volume, not later.
+
+### The honest summary
+
+The thing I'd actually do first is none of the above: **measure**. Every entry in the
+first table is a prediction, and this project's own history is eleven incidents of which
+eight produced confident, plausible, wrong answers that no test caught. The defence that
+worked every time was comparing against an independent oracle, not reasoning carefully.
+I'd rather instrument the pipeline and find out which of these five actually binds than
+rewrite all five on the strength of an argument.
 
 ## License
 
