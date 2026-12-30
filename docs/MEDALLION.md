@@ -94,19 +94,52 @@ Gold is never vacuumed at all: `retention_days = None`. Its history is small and
 the only layer anyone reports from, so being able to answer *"what did this say last
 month?"* is worth more than the disk.
 
+## The station dimension (SCD2)
+
+`silver.station_dim` keeps one row per *(station, period of validity)*. When a station is
+re-sited or its elevation corrected, the existing row is **closed** — `valid_to` set to
+the moment of change — and a new one opened. Nothing is updated in place.
+
+```bash
+make dimension    # fold the current registry into the history
+```
+
+The silver job then joins **as of the observation**, not as of today:
+
+```sql
+observed_at >= valid_from AND observed_at < valid_to
+```
+
+So rebuilding last March uses March's elevation. Without it the backfill was idempotent,
+reproducible, and produced an answer that had never been true — the worst combination,
+because every property you would check held.
+
+Two implementation notes worth keeping:
+
+**`valid_to` is a sentinel, not null.** An open row carries `9999-12-31`. Nulls would
+make every join need `(valid_to IS NULL OR observed_at < valid_to)` — easy to write,
+easy to forget, and forgetting it silently drops every *current* row.
+
+**The periods abut exactly**, so `valid_to` of one version equals `valid_from` of the
+next. A gap loses observations; an overlap duplicates them. The `>=` / `<` pair gives the
+boundary to the newer period.
+
+**It returns the whole history rather than issuing a `MERGE`.** For eight stations that
+is simpler, pure and testable without a Delta table. At a million rows you would want
+`DeltaTable.merge` so the untouched majority is not rewritten — the trade is stated in
+the docstring rather than discovered later.
+
+### Facts and dimensions obey different rules
+
+Adding the dimension broke two catalog tests, correctly: it has no upstream *in the lake*
+(it comes from a reference registry) and it is not partitioned by date (eight rows). Both
+rules had been written assuming every table was a fact.
+
+`Table.kind` now distinguishes them, and the rules are scoped. **The rules were too
+crude, not the dimension** — a layer contract that cannot express "this is a dimension"
+gets worked around rather than obeyed.
+
 ## Still to do
 
-- **SCD2 on the station dimension.** Station metadata — name, elevation, sensor model —
-  changes over time, and gold currently joins today's values onto historical rows. A
-  rebuild of last March would silently use this March's elevation. Fixing it means
-  `valid_from` / `valid_to` on the dimension and a join on the observation date, plus a
-  test that a historical rebuild reproduces the *old* values.
-
-  **In progress on the `step-10-scd2-station-dimension` branch**, where the table, the
-  as-of join and 12 tests covering the four cases are written and `apply_scd2` itself is
-  not yet. On a branch rather than here because `main` should not carry a
-  `NotImplementedError` — and because the bug this fixes is the nastiest kind the
-  project has produced: the backfill is idempotent, reproducible, and wrong. Every
-  property anyone would think to check holds.
 - **`kafka_offset` through to silver**, so a silver row can be traced to its message
   without going via bronze. Costs one column; currently requires a join.
