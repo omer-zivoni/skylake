@@ -22,6 +22,14 @@ Two layers over one source should not agree, and the ways they disagree are know
 
 A reconciliation that only reported "they differ by 3%" would be useless. The sign and
 the per-station breakdown are the signal; the magnitude alone is noise.
+
+**Read the magnitude carefully.** The first two effects point in opposite directions at
+similar rates, so the expected net gap is near zero -- which means a large consistent gap
+is usually telling you something about the *measurement*, not about the layers. On this
+job's first real run it was exactly that: ``availableNow`` exits without flushing windows
+still open inside the watermark, worth about 1,900 readings per station. See
+docs/INCIDENTS.md 9. Reconciling against a speed layer left running on its default
+trigger is the comparison that means what it looks like.
 """
 
 from __future__ import annotations

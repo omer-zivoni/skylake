@@ -183,10 +183,25 @@ station         speed    batch    diff      pct
 IL-TLV-01       20201    22098   +1897    +8.6%
 ```
 
-The batch layer counts more because the 10-minute watermark dropped the 45-minute-late
-records while bronze kept them. **That gap is the entire argument for having two layers**,
-and the sign is the diagnosis: positive means late records recovered, negative means
-duplicates collapsed.
+**That the two layers disagree is the entire argument for having both.** The sign is the
+first diagnosis: positive means the batch layer recovered records the stream lost,
+negative means it collapsed duplicates the stream counted twice.
+
+The size, though, is not what it looks like — and working that out was more interesting
+than the headline. Late events put the batch layer ahead and duplicates put the speed
+layer ahead, at similar rates, so the two effects roughly **cancel** and the expected gap
+is near zero. A consistent +8.6%
+across all eight stations is therefore not the late-record story; it is an artifact of
+how the speed layer was *stopped*. `availableNow` drains the topic and exits without
+flushing windows still open inside the watermark, which loses about 1,900 readings per
+station — the gap, almost exactly.
+
+Nothing to fix: it is a property of running a streaming job in batch mode to make it
+testable, and the batch layer recovers the rows regardless. But a reconciliation job
+whose first real run measured its own measurement method is worth knowing about before
+you trust the number, which is why it is written up in full as
+[INCIDENTS §9](docs/INCIDENTS.md). Run `make serving` on its default trigger instead and
+the gap collapses toward zero.
 
 ### Then look at it
 
@@ -323,8 +338,9 @@ amortise. That result inverts somewhere above a single machine's RAM. The lesson
 project is deliberately set up so either can read the same tables.
 
 **Lambda becomes a liability.** Two code paths computing the same numbers is the single
-biggest ongoing cost here — `make reconcile` exists precisely because they drift, and it
-measures a real **+8.6%** gap where the watermark dropped late records bronze kept. At
+biggest ongoing cost here — `make reconcile` exists precisely because they drift, and the
+gap it measures took a full investigation ([INCIDENTS §9](docs/INCIDENTS.md)) to
+attribute correctly. At
 eight stations that gap is a teaching aid. At scale it's two implementations of every
 business rule, and the question becomes whether to collapse to one streaming path and
 accept replay as the correction mechanism.
