@@ -77,9 +77,9 @@ make vacuum      # OPTIMIZE + VACUUM: delete superseded files. Irreversible.
 ```
 
 **OPTIMIZE** rewrites many small files into few large ones as a single commit. Measured
-on this project's gold table when it held 16 rows: **a reader went from opening ~126
-files to opening 2**. One commit per micro-batch and one rewrite per backfill, with nothing ever
-tidying up.
+on this project's gold table on 2026-12-25, when it held 16 rows: **a reader went from
+opening ~126 files to opening 2**. One commit per micro-batch and one rewrite per
+backfill, with nothing ever tidying up.
 
 The surprise, and the reason the job reports two numbers: **files on disk go up after an
 OPTIMIZE.** Compaction writes the new files and marks the old ones removed *in the log*;

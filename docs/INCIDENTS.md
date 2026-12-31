@@ -507,8 +507,8 @@ why counts belong in an equivalence test even when the floats need slack.
 
 **Severity:** none — caught by process
 
-Each step's tests were written first, then solved privately against a throwaway
-reference implementation before being handed over as an exercise. That caught:
+Each test suite was written first, then validated against a throwaway reference
+implementation before being frozen as the specification. That caught:
 
 - **`from_json` in PERMISSIVE mode returns a struct of all-nulls on malformed input,
   not a null struct.** So `col("obs").isNotNull()` is true for complete garbage, and the

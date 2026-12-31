@@ -246,9 +246,11 @@ Kafka and Mongo for four minutes per push buys less than it costs. That is a cho
 the badge says what it covers rather than implying all 210.
 
 `make test` installs **without** the `spark` extra in CI, deliberately. `tests/unit`
-advertises itself as JVM-free, and the only thing that keeps that true is an environment
-where a stray `import pyspark` cannot resolve — it was broken exactly once, and passed
-locally the whole time.
+advertises itself as JVM-free, and **two** things keep that true: in CI a stray
+`import pyspark` cannot resolve, and on a laptop — where it resolves fine —
+`tests/unit/test_no_jvm.py` imports each module in a clean subprocess and fails if
+pyspark reaches `sys.modules`. Neither covers both environments alone, which is why
+there are two. It was broken exactly once, and passed locally the whole time.
 
 ## The fault injector
 
@@ -307,7 +309,7 @@ Judgment is part of the deliverable, so here is what this project does *not* use
 |---|---|---|
 | **Kubernetes** | Compose is the right tool for a single-node local stack. K8s here would teach K8s, not data engineering. | Multi-node scheduling and self-healing — then Strimzi for Kafka and the Spark operator for jobs. |
 | **MinIO / S3** | `s3a://` credentials are friction; Delta on a local path behaves identically for everything being demonstrated. | Any real deployment — it is a one-line path change. |
-| **Great Expectations** | A heavy config model would mean learning GE instead of learning data quality. A couple of hundred lines I can explain beat a framework I cannot. | A team needing a shared expectation catalog and data docs. |
+| **Great Expectations** | A heavy config model would mean learning GE instead of learning data quality. ~350 lines I can explain beat a framework I cannot. | A team needing a shared expectation catalog and data docs. |
 | **Schema Registry / Avro** | JSON plus an explicit `schema_version` demonstrates the same reasoning at a tenth of the setup cost. | Multiple independent producers, where contract enforcement must be central. |
 | **Airflow** | One daily batch job parameterised by `--date` does not need a scheduler. Cron is the honest answer. | More than a handful of jobs, or real inter-task dependencies and retries. |
 | **Prometheus / Grafana** | Real value, but it would double the container count to observe a pipeline one person runs. | Production, or any pipeline someone else depends on. |

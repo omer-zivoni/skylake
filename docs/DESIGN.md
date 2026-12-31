@@ -72,7 +72,7 @@ credentials. Spark runs in **local mode inside the app container** until Step 8.
 | Serving store | **MongoDB** | upserts, aggregation pipeline, indexes, TTL, read-shaped schema design |
 | Packaging | **Docker** + compose | one app image, multi-service stacks, healthchecks, volumes, networks |
 | Tests | pytest, chispa, **testcontainers** | unit / integration / e2e separation |
-| Data quality | your own `quality/` module (a couple of hundred lines) | you can explain every check; swap in Great Expectations later if you want |
+| Data quality | your own `quality/` module (~350 lines) | you can explain every check; swap in Great Expectations later if you want |
 | Query layer | **DuckDB** | the right tool for single-machine analysis; reads the lake's Parquet directly, no JVM |
 | SQL transforms | **dbt** (dbt-duckdb) | `ref()` DAGs, materializations, declarative tests, lineage docs — the gold layer built a second way, for comparison |
 | Serving | FastAPI + Streamlit | a visible, demoable front door |
@@ -319,7 +319,7 @@ smaller market share. Mentioning it is a good signal; betting a portfolio on it 
 |---|---|---|
 | **Kubernetes** | Compose is the right tool for a single-node local stack. K8s here teaches K8s, not data engineering. | Multi-node scheduling and self-healing — then Strimzi for Kafka, the Spark operator for jobs. |
 | **MinIO / S3** | `s3a://` credentials are friction; Delta on a local path behaves identically for what I'm learning. | Any real deployment — it's a one-line path change. |
-| **Great Expectations** | Heavy config model; I'd be learning GE instead of data quality. A couple of hundred lines I can explain beat a framework I can't. | A team needing a shared expectation catalog and data docs. |
+| **Great Expectations** | Heavy config model; I'd be learning GE instead of data quality. ~350 lines I can explain beat a framework I can't. | A team needing a shared expectation catalog and data docs. |
 | **Schema Registry / Avro** | JSON + an explicit `schema_version` field shows the same reasoning with a tenth of the setup. | Multiple independent producers, where contract enforcement must be central. |
 | **Airflow** | One daily batch job on a `--date` parameter doesn't need a scheduler; cron is honest. | More than ~5 jobs, or real inter-task dependencies and retries. |
 | **Prometheus / Grafana, OpenLineage** | Real value, but they'd triple the container count for observability of a pipeline one person runs. | Production, or any pipeline someone else depends on. |
