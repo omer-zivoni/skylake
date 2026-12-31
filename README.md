@@ -265,7 +265,8 @@ and sharding on `station_id` since every query is already keyed that way. The up
 having built it as a *derived view* is that losing it is still an inconvenience rather
 than an incident — that property is worth more at scale than at this one.
 
-**DuckDB.** The benchmark here shows DuckDB beating Spark by **153x** on the gold table,
+**DuckDB.** The benchmark here shows DuckDB beating Spark by **~150x** on the gold table
+(`make benchmark`; it is JVM-startup-dominated, so expect anything from 150x to 180x),
 because the data fits in memory and Spark is paying for a JVM and a scheduler it cannot
 amortise. That result inverts somewhere above a single machine's RAM. The lesson is not
 "DuckDB is fast", it's that **the right engine is a function of data size**, and the

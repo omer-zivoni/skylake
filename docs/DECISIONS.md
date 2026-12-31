@@ -330,13 +330,22 @@ writes. Nothing is exported, copied or synchronised.
 
 ```
             startup     query     total
-duckdb        0.08s     0.01s     0.09s
-spark         2.80s    10.45s    13.24s        153x
+duckdb       0.071s    0.006s    0.077s
+spark        2.831s    8.834s   11.665s        151x
 ```
 
+Three decimals so the table divides to its own conclusion. At two, DuckDB's total rounds
+to 0.09s and a reader checking the arithmetic gets 147x under a label reading 153x —
+which is what the printed table used to say, because the ratio was computed from the
+unrounded floats. `scripts/benchmark.py` now rounds first and then divides.
+
+**Expect a different number.** Spark's total is dominated by JVM startup, which is noisy:
+three consecutive runs on the same machine and the same data gave 151x, 153x and 180x.
+The order of magnitude is the finding; the digits are not.
+
 Almost none of Spark's time is the work. Starting a JVM, replaying the Delta log,
-planning, scheduling tasks and collecting one row dominate completely — on sixteen rows
-the machinery *is* the cost. That overhead is amortised to nothing by a job that streams
+planning, scheduling tasks and collecting one row dominate completely — on twenty-four
+rows the machinery *is* the cost. That overhead is amortised to nothing by a job that streams
 for hours and paid in full by a question typed into a terminal.
 
 **The point is tool choice, not speed.** Spark earns its cost on streaming, fault
