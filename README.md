@@ -27,8 +27,8 @@ a test.
 > its columns and its layer contract.
 >
 > **[docs/DECISIONS.md](docs/DECISIONS.md) is the one to read** — every non-obvious
-> choice, why it was made, what was rejected, and what it costs. Full plan in
-> [docs/DESIGN.md](docs/DESIGN.md).
+> choice, why it was made, what was rejected, and what it costs. Three of them are
+> below, before the runbook. Full plan in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Architecture
 
@@ -48,6 +48,56 @@ Ten services, all the application ones built from **one** image with different c
 Three stores, and which one answers which question follows the shape of the question:
 **Mongo** for point lookups, **DuckDB** for range scans over history, **Spark** for
 neither — it writes the tables, it does not serve them.
+
+## Three decisions, and what each one cost
+
+The rest of the README is how to run it. This is the part worth arguing with.
+
+### Bad readings are flagged, never deleted
+
+A sensor reporting 999 °C stays in silver carrying `is_valid = false`. Gold excludes it
+from the averages but keeps it in `reading_count`, so the exclusion surfaces as a
+`completeness_pct` rather than vanishing.
+
+*Why:* delete it and a broken sensor becomes indistinguishable from a quiet one — the
+station simply appears to report less, and nothing says why.
+
+*Cost:* every downstream query has to know about `is_valid`. One forgotten filter and the
+999 is back in an average. The quality gate exists partly to catch that.
+
+### The gate runs before the write, and fails closed
+
+A failing ERROR check means the partition is **not written at all**, and `replaceWhere`
+leaves the previous version serving.
+
+*Why:* run it after the write and it is a dashboard; run it before and it is a gate.
+Publishing bad data and alerting means the bad number is in someone's report before the
+alert is read.
+
+*Cost:* a blocked day is a gap in freshness, and someone has to be looking. The verdict
+is written to Mongo on every run, pass or fail, because the history is what turns one
+failure into a pattern.
+
+### At most one fault is injected per record
+
+The chaos injector corrupts 13% of records across six fault types, but never two faults
+on the same record — and it keeps a ledger of exactly what it did.
+
+*Why:* it makes `count(raw) == count(bronze) + count(dlq)` **arithmetic rather than
+approximation**, and gives every later check an independent oracle to be measured
+against. `make invariant` matches the ledger reason by reason, not just in total.
+
+*Cost:* it is not a realistic failure model. Real data arrives late *and* malformed. The
+project trades realism for an assertable invariant, and that trade is the reason the
+de-duplication bug in [INCIDENTS §2](docs/INCIDENTS.md) was caught before it destroyed
+57% of the data.
+
+**[docs/DECISIONS.md](docs/DECISIONS.md) has all fifty-six**, in the same
+Decision / Why / Rejected / Cost shape. If you read four, read
+[Delta, not plain Parquet](docs/DECISIONS.md#delta-lake-not-plain-parquet),
+[three stores](docs/DECISIONS.md#three-stores-and-which-one-answers-which-question),
+[two trigger modes](docs/DECISIONS.md#two-trigger-modes-because-availablenow-is-the-testability-hook),
+and [`valid_to` is a sentinel](docs/DECISIONS.md#valid_to-is-a-sentinel-not-null).
 
 ## Quick start
 

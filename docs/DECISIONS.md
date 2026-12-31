@@ -11,6 +11,40 @@ A note on format: each entry gives the decision, why, what was rejected, and wha
 costs. Nothing here is free — a decision with no downside is usually a decision that
 wasn't actually made.
 
+## If you only read four
+
+Fifty-six entries is a lot to land on. These four carry the most reasoning per word, and
+between them cover storage, serving, testability and modelling:
+
+1. **[Delta Lake, not plain Parquet](#delta-lake-not-plain-parquet)** — why a transaction
+   log buys atomicity, time travel and idempotent writes, and what it costs to maintain.
+   [Appendix A](#appendix-a-how-delta-lake-actually-works) is the long version.
+2. **[Three stores, and which one answers which question](#three-stores-and-which-one-answers-which-question)**
+   — Mongo, DuckDB and Spark doing three different jobs, chosen by the shape of the query
+   rather than by preference.
+3. **[Two trigger modes, because `availableNow` is the testability hook](#two-trigger-modes-because-availablenow-is-the-testability-hook)**
+   — how a streaming job is made assertable without a clock in the test.
+4. **[`valid_to` is a sentinel, not null](#valid_to-is-a-sentinel-not-null)** — a small
+   modelling choice that removes a whole class of silently-wrong join.
+
+Three more are in the [README](../README.md#three-decisions-and-what-each-one-cost),
+summarised with their costs.
+
+## Contents
+
+| | |
+|---|---|
+| [1. Infrastructure](#1-infrastructure) | Kafka, partitions, keys, retention |
+| [2. Producer](#2-producer) | the simulator, the fault injector, the ledger |
+| [3. Spark](#3-spark) | versions, local vs cluster, Delta, the three stores |
+| [4. `parse_observations`](#4-parse_observations) | the bronze contract |
+| [5. Timestamps](#5-timestamps) | millisecond precision, and why it mattered |
+| [6. The streaming job](#6-the-streaming-job) | offsets, triggers, the DLQ, verification |
+| [7. Packaging](#7-packaging) | one image, tmpfs, pinning, what was rejected |
+| [8. Testing](#8-testing) | three layers, and the reference-implementation method |
+| [9. The station dimension (SCD2)](#9-the-station-dimension-scd2) | sentinels, the four cases, MERGE |
+| [Appendix A](#appendix-a-how-delta-lake-actually-works) | how Delta actually works |
+
 ---
 
 ## 1. Infrastructure
@@ -872,7 +906,7 @@ untouched majority is not rewritten.
 
 **Cost.** Does not scale. Stated here rather than discovered later.
 
-## Appendix A — how Delta Lake actually works
+## Appendix A: how Delta Lake actually works
 
 Not a decision, but the mechanism several decisions above depend on, and the thing worth
 being able to explain on a whiteboard.
