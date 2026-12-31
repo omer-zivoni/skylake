@@ -6,6 +6,10 @@ on:
   pull_request:
 
 jobs:
+  # Fast gate: lint plus the 81 tests that need no JVM. Installs .[dev] WITHOUT the
+  # spark extra, deliberately -- tests/unit claims to be JVM-free and this is what keeps
+  # the claim honest. A module-level `import pyspark` anywhere tests/unit reaches fails
+  # here and passes locally, which is exactly how it got broken once.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -32,6 +36,49 @@ jobs:
       - name: Unit tests
         run: pytest tests/unit -v
 
+  # The other 120 tests. Slower (a JVM, and Ivy resolving the Delta and Kafka jars), so
+  # it is a separate job and runs in parallel with the fast one.
+  #
+  # Added after an audit pointed out that a green badge meant 81 of 210 tests -- on a
+  # README whose second line promises "a test suite that proves it".
+  test-spark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      # Spark 3.5 supports Java 8/11/17, not 21. Pinned for the same reason the
+      # Dockerfile pins bookworm: an unpinned JVM silently breaking a build nobody
+      # touched is a bad afternoon.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # tests/spark builds a Delta-capable session (one JVM holds one configuration, and
+      # test_quality_gate needs real Delta), so Ivy resolves spark-sql-kafka and
+      # delta-spark on every run. Cached on the version pins, which is the only file
+      # that can change the coordinates -- the same reason docker/Dockerfile copies
+      # versions.py alone to warm its own Ivy cache.
+      - name: Cache Ivy jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.ivy2
+          key: ivy-${{ runner.os }}-${{ hashFiles('src/skylake/common/versions.py') }}
+
+      - name: Install
+        run: uv pip install --system -e ".[dev,spark]"
+
+      - name: Spark tests
+        run: pytest tests/spark -q
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -40,3 +87,8 @@ jobs:
       # unit tests stay green.
       - name: Build application image
         run: docker build -f docker/Dockerfile -t skylake-app:ci .
+
+# Not run here: tests/e2e (9 tests). They start real Kafka and Mongo containers via
+# testcontainers and take ~4 minutes. Run locally with `make test-e2e`. README says so
+# under the badge, because a badge that implies more coverage than it has is worse than
+# no badge.

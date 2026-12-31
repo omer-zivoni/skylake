@@ -2,6 +2,9 @@
 
 [![CI](https://github.com/omer-zivoni/skylake/actions/workflows/ci.yml/badge.svg)](https://github.com/omer-zivoni/skylake/actions/workflows/ci.yml)
 
+*Green means: lint, the 81 JVM-free unit tests, the 120 Spark tests, and the Docker image
+builds. The 9 end-to-end tests need real containers and run locally — `make test-e2e`.*
+
 A weather-telemetry streaming lakehouse: **Kafka → Spark Structured Streaming → MongoDB**,
 with a batch layer that corrects the stream, and a test suite that proves it.
 
@@ -156,10 +159,19 @@ make cluster-batch DATE=...    # the same job, distributed, zero code changes
 ### Running the tests
 
 ```bash
-make test        #  81 unit tests, ~3s, no JVM
-make test-spark  # 120 Spark tests, ~110s
+make test        #  81 unit tests, ~3s, no JVM        } in CI
+make test-spark  # 120 Spark tests, ~110s             }
 make test-e2e    #   9 end-to-end against real Kafka + Mongo containers, ~4 min
 ```
+
+The first two run on every push; the end-to-end suite does not, because spinning up
+Kafka and Mongo for four minutes per push buys less than it costs. That is a choice, so
+the badge says what it covers rather than implying all 210.
+
+`make test` installs **without** the `spark` extra in CI, deliberately. `tests/unit`
+advertises itself as JVM-free, and the only thing that keeps that true is an environment
+where a stray `import pyspark` cannot resolve — it was broken exactly once, and passed
+locally the whole time.
 
 ## The fault injector
 
