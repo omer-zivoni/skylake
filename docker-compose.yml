@@ -1,12 +1,10 @@
 # The whole stack: ten services, of which six run our code from one `skylake-app` image.
 #
-#   infrastructure   kafka, kafka-init, kafka-ui, mongo
-#   always-on        producer, api
-#   on demand        spark-job, spark-serving, spark-master, spark-worker
+#   `make up`    kafka, kafka-init, kafka-ui, mongo, producer
+#   on demand    api, spark-job, spark-serving, spark-master, spark-worker
 #
-# `make up` deliberately starts only the first two groups. A bare `docker compose up`
-# starts all ten, including both Spark cluster nodes -- see INCIDENTS.md 1 for what a
-# full stack left running overnight costs.
+# `make up` names its five rather than starting everything: the Spark services are the
+# ones that cost real disk if left running, which is INCIDENTS.md 1.
 
 name: skylake
 
@@ -120,9 +118,9 @@ services:
     command: ["produce", "--rate", "20", "--chaos"]
     restart: on-failure:3
 
-  # Step 2. Spark runs in *local mode* inside this container — driver and executors in
-  # one JVM. A real spark-master/spark-worker cluster arrives in Step 8, and the job
-  # code will not change when it does. That is the point of Step 8.
+  # Spark runs in *local mode* inside this container by default — driver and executors
+  # in one JVM. The spark-master/spark-worker cluster below runs the same job unchanged;
+  # `make cluster-batch` sets SPARK_MASTER and nothing else differs.
   spark-job:
     build:
       context: .

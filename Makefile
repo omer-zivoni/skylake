@@ -17,10 +17,11 @@ venv:  ## Create the local dev environment (for PyCharm and pytest)
 deps:  ## Reinstall dependencies into the existing venv (no recreate)
 	uv pip install --python $(PY) -e ".[dev,spark]"
 
-# Named services, deliberately. A bare `docker compose up` starts all ten -- including
-# both Spark cluster nodes, the streaming job and the API -- and INCIDENTS.md 1 is a
-# 413 GB disk filled by exactly that, left running overnight. The heavy services have
-# their own targets: `make stream`, `make serving`, `make api`, `make cluster`.
+# Named services, deliberately. A bare `docker compose up` starts all ten, and the
+# Spark ones are the expensive ones to leave running: in INCIDENTS.md 1, spark-job and
+# spark-serving crash-looping overnight put 159.7 GB of scratch into their container
+# writable layers. Start those on purpose, not by default -- `make stream`,
+# `make serving`, `make api`, `make cluster`.
 up:  ## Start the core stack (kafka, kafka-ui, mongo, producer)
 	docker compose up -d --build kafka kafka-init kafka-ui mongo producer
 	@echo "kafka-ui: http://localhost:8080"

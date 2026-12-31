@@ -1,7 +1,7 @@
 """Data-quality checks on the gold table, and the gate that decides what publishes.
 
 Hand-written rather than Great Expectations, deliberately — see docs/DESIGN.md §9.
-Eighty lines you can explain line by line beat a framework you cannot.
+A couple of hundred lines you can explain line by line beat a framework you cannot.
 
 **A check is not a test.** A test asks "is this code correct?" and runs in CI against
 fixtures. A check asks "is *today's data* correct?" and runs in production against data

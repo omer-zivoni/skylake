@@ -5,7 +5,7 @@ Two operations, and the distinction between them matters.
 **OPTIMIZE** rewrites many small files into few large ones, as a single Delta commit.
 Nothing logically changes — same rows, same table version semantics — but reads get
 faster, because every file costs an open, a footer read and a scheduling decision. This
-project's gold table reached **124 Parquet files holding 16 rows**: one commit per
+project's gold table once reached **124 Parquet files holding 16 rows**: one commit per
 micro-batch, one rewrite per backfill, and nothing ever tidying up.
 
 **VACUUM** deletes the files OPTIMIZE (and every `replaceWhere`) left behind. Delta's

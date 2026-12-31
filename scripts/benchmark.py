@@ -53,7 +53,12 @@ def main() -> None:
 
     print(f"  duckdb : {duck_answer}")
     print(f"  spark  : {tuple(spark_answer)}")
-    assert duck_answer[0] == spark_answer[0], "the two engines disagree about the data"
+    # Both elements, not just the row count. The one divergence this project has
+    # actually seen was an average differing in the 16th digit (INCIDENTS 10), which a
+    # count comparison cannot see. Both sides are rounded to 2dp before they get here.
+    assert tuple(duck_answer) == tuple(spark_answer), (
+        f"engines disagree: duckdb={tuple(duck_answer)} spark={tuple(spark_answer)}"
+    )
 
     # Round first, then divide. The ratio has to be the one a reader gets from the two
     # totals printed above it -- computing it from the unrounded floats gave 153x under

@@ -20,7 +20,7 @@ superseded version left behind by a `replaceWhere` rewrite, until `VACUUM` remov
 Measured on this project's own gold table after a few backfills:
 
     glob   160 rows   across 118 parquet files
-    delta   16 rows   the two days that are actually current
+    delta   24 rows   the three days that are actually current
 
 Ten times wrong, silently, with no error. The glob is faster to type and it is the
 reason people distrust lakehouses.

@@ -39,9 +39,9 @@ __all__ = [
 def build_session(app_name: str, *, with_packages: bool = True, **extra: str) -> SparkSession:
     """Build a local-mode SparkSession.
 
-    Local mode until Step 8: the driver and executors run in one JVM inside one
-    container. Nothing about the code changes when a real cluster arrives — that is
-    the point, and demonstrating it is the exercise in Step 8.
+    Local mode by default: the driver and executors run in one JVM inside one container.
+    Setting ``SPARK_MASTER`` points the same code at the real cluster, and nothing else
+    changes — not a transformation, not a test, not a line of batch or streaming code.
 
     Pass ``with_packages=False`` for tests that only need DataFrame operations. It skips
     Ivy resolution entirely, which turns a ~30 second session startup into about three.

@@ -7,8 +7,9 @@ Separate from [DECISIONS.md](DECISIONS.md) on purpose. That file answers *"why i
 code like this?"*. This one answers *"what did you not see coming?"* — which is the more
 interesting question, and the one that gets asked in interviews.
 
-A pattern runs through most of these: **seven of the twelve raised no error at all.** They produced confident, plausible, wrong answers. A crash tells you where to
-look; a wrong number does not tell you it is wrong.
+A pattern runs through most of these: **seven of the twelve raised no error at all.**
+Those seven produced confident, plausible, wrong answers instead. A crash tells you
+where to look; a wrong number does not tell you it is wrong.
 
 ---
 
@@ -658,7 +659,7 @@ three gave a signal anyone would act on immediately.
 (That sentence has been wrong twice. It said "eight of eleven", then "nine of twelve", both
 arrived at by incrementing rather than by counting the table four lines above it — in the
 document whose argument is that confident unverified numbers are the expensive failure mode.
-It is now derived from the table, and so is every other copy of it.)
+It is now derived from the table.)
 
 The one defence that worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second

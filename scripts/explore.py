@@ -21,24 +21,20 @@ Pre-loaded names:
     dedup  flag  daily batch layer: deduplicate, flag_quality, daily_metrics
     bronze_day()       a Kafka-free sample day shaped like bronze, for the batch work
     topic()            the REAL Kafka topic as a batch DataFrame (`make peek` only)
-    reload()           re-read bronze_job.py AND validate.py after an edit, and rebind all three
+    reload()           re-read bronze_job.py and validate.py from disk, rebinding all three
     F                  pyspark.sql.functions
     OBSERVATION_SCHEMA the target schema
 
-The loop: edit bronze_job.py in PyCharm, then here::
+``reload()`` re-imports the transformation modules from disk and rebinds the names
+above, so an edit in the editor takes effect without restarting the JVM.
 
-    reload()
-    parse(every).columns
-    parse(every).show()
-
-Paste the CODE only — not the leading ">>> ". Python treats those as syntax.
-
-Try this first — it is the whole problem in four lines::
+The four lines that make PERMISSIVE mode's behaviour visible — the subject of
+INCIDENTS 4 — and the reason ``parse_ok`` keys off a field rather than the struct::
 
     decoded = every.select(F.col("value").cast("string").alias("raw_value"))
     parsed  = decoded.withColumn("obs", F.from_json("raw_value", OBSERVATION_SCHEMA))
     parsed.select("obs.*").show()
-    parsed.select(F.col("obs").isNotNull()).show()   # why is this True for garbage?
+    parsed.select(F.col("obs").isNotNull()).show()   # True, even for garbage
 """
 
 from __future__ import annotations
@@ -48,7 +44,7 @@ import random
 from datetime import datetime, timedelta, timezone
 
 # F and OBSERVATION_SCHEMA are unused *here* but are the whole point of the REPL:
-# they are pre-imported so you can reach for them without typing an import first.
+# pre-imported, so an expression can be typed without an import first.
 from pyspark.sql import functions as F  # noqa: F401, N812
 
 from skylake.common.config import KafkaConfig

@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/omer-zivoni/skylake/actions/workflows/ci.yml/badge.svg)](https://github.com/omer-zivoni/skylake/actions/workflows/ci.yml)
 
-*Green means: lint, the 81 JVM-free unit tests, the 120 Spark tests, and the Docker image
-builds. The 9 end-to-end tests need real containers and run locally — `make test-e2e`.*
+*Green means: lint (`src`, `tests`, `scripts`), the 81 JVM-free unit tests, the 120 Spark
+tests, and the Docker image builds. The 9 end-to-end tests need real containers and run locally — `make test-e2e`.*
 
 A weather-telemetry streaming lakehouse: **Kafka → Spark Structured Streaming → MongoDB**,
 with a batch layer that corrects the stream, and a test suite that proves it.
@@ -85,14 +85,16 @@ on the same record — and it keeps a ledger of exactly what it did.
 
 *Why:* it makes `count(raw) == count(bronze) + count(dlq)` **arithmetic rather than
 approximation**, and gives every later check an independent oracle to be measured
-against. `make invariant` matches the ledger reason by reason, not just in total.
+against. `make invariant` asserts that total and prints the per-reason breakdown beside
+the producer's own tally, so a mismatch in *which* records were rejected is visible even
+though only the total is asserted.
 
 *Cost:* it is not a realistic failure model. Real data arrives late *and* malformed. The
 project trades realism for an assertable invariant, and that trade is the reason the
 de-duplication bug in [INCIDENTS §2](docs/INCIDENTS.md) was caught before it destroyed
 57% of the data.
 
-**[docs/DECISIONS.md](docs/DECISIONS.md) has all fifty-six**, in the same
+**[docs/DECISIONS.md](docs/DECISIONS.md) has all forty-nine**, in the same
 Decision / Why / Rejected / Cost shape. If you read four, read
 [Delta, not plain Parquet](docs/DECISIONS.md#delta-lake-not-plain-parquet),
 [three stores](docs/DECISIONS.md#three-stores-and-which-one-answers-which-question),
@@ -174,9 +176,12 @@ BLOCKED: gold was NOT written; the previous version is untouched and still being
 ### 5. The two layers disagree, and the disagreement is explained
 
 ```bash
-make serving                   # Kafka -> Mongo, the speed layer
+make serving                   # Kafka -> Mongo, the speed layer. Runs until you stop it.
 make reconcile                 # speed vs batch, per station
 ```
+
+One row from the run written up in [INCIDENTS §9](docs/INCIDENTS.md) — the batch layer
+ahead on **every one of eight stations, +8.4% to +8.9%, net +15,435 readings**:
 
 ```
 station         speed    batch    diff      pct
@@ -190,18 +195,25 @@ negative means it collapsed duplicates the stream counted twice.
 The size, though, is not what it looks like — and working that out was more interesting
 than the headline. Late events put the batch layer ahead and duplicates put the speed
 layer ahead, at similar rates, so the two effects roughly **cancel** and the expected gap
-is near zero. A consistent +8.6%
-across all eight stations is therefore not the late-record story; it is an artifact of
-how the speed layer was *stopped*. `availableNow` drains the topic and exits without
-flushing windows still open inside the watermark, which loses about 1,900 readings per
-station — the gap, almost exactly.
+is near zero. A gap of the same size on all eight stations is therefore not the
+late-record story.
 
-Nothing to fix: it is a property of running a streaming job in batch mode to make it
-testable, and the batch layer recovers the rows regardless. But a reconciliation job
-whose first real run measured its own measurement method is worth knowing about before
-you trust the number, which is why it is written up in full as
-[INCIDENTS §9](docs/INCIDENTS.md). Run `make serving` on its default trigger instead and
-the gap collapses toward zero.
+It is **windows that had not closed yet.** In append mode a 5-minute window publishes
+only once the watermark passes its end, so at any instant the most recent ~10 minutes of
+readings are in Mongo's future, not its present. In the §9 run that tail was permanent:
+the speed layer had been drained with `--trigger availableNow`, which stops as soon as
+the topic is empty and never advances the watermark again — about 1,900 readings per
+station left unpublished, which is the gap almost exactly.
+
+Nothing to fix. Left running as above, the next batch advances the watermark and those
+windows publish; what remains is only whatever is still inside the 10 minutes. And the
+batch layer reads bronze, where every record landed regardless of window state — which is
+the argument for having a batch layer, demonstrated rather than asserted.
+
+The reason it is worth this much text: **every test in the project uses `availableNow`**,
+because that is what makes a streaming job terminate. So the entire suite shares this
+blind spot exactly, and a reconciliation against production state was the only thing that
+could see it.
 
 ### Then look at it
 
@@ -295,7 +307,7 @@ Judgment is part of the deliverable, so here is what this project does *not* use
 |---|---|---|
 | **Kubernetes** | Compose is the right tool for a single-node local stack. K8s here would teach K8s, not data engineering. | Multi-node scheduling and self-healing — then Strimzi for Kafka and the Spark operator for jobs. |
 | **MinIO / S3** | `s3a://` credentials are friction; Delta on a local path behaves identically for everything being demonstrated. | Any real deployment — it is a one-line path change. |
-| **Great Expectations** | A heavy config model would mean learning GE instead of learning data quality. 80 lines I can explain beat a framework I cannot. | A team needing a shared expectation catalog and data docs. |
+| **Great Expectations** | A heavy config model would mean learning GE instead of learning data quality. A couple of hundred lines I can explain beat a framework I cannot. | A team needing a shared expectation catalog and data docs. |
 | **Schema Registry / Avro** | JSON plus an explicit `schema_version` demonstrates the same reasoning at a tenth of the setup cost. | Multiple independent producers, where contract enforcement must be central. |
 | **Airflow** | One daily batch job parameterised by `--date` does not need a scheduler. Cron is the honest answer. | More than a handful of jobs, or real inter-task dependencies and retries. |
 | **Prometheus / Grafana** | Real value, but it would double the container count to observe a pipeline one person runs. | Production, or any pipeline someone else depends on. |

@@ -3,7 +3,10 @@
 -- The same aggregation as `skylake.batch.transforms.daily_metrics`, written declaratively
 -- instead of as a DataFrame chain. The point of this step is the comparison, so the two
 -- have to produce *identical* rows -- `tests/assert_agrees_with_spark.sql` checks every
--- column of every row and fails on any difference.
+-- column of every row: exact on the integers, to within 1e-9 on the float sums. That
+-- tolerance is not slack, it is the point of INCIDENTS 10 -- IEEE 754 addition is not
+-- associative, so two engines summing the same values in a different order disagree in
+-- the 16th digit and both are right.
 --
 -- Columns, and the one rule that matters:
 --

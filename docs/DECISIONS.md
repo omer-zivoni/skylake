@@ -13,7 +13,7 @@ wasn't actually made.
 
 ## If you only read four
 
-Fifty-six entries is a lot to land on. These four carry the most reasoning per word, and
+Forty-nine entries is a lot to land on. These four carry the most reasoning per word, and
 between them cover storage, serving, testability and modelling:
 
 1. **[Delta Lake, not plain Parquet](#delta-lake-not-plain-parquet)** — why a transaction
@@ -394,7 +394,7 @@ after a few backfills:
 
 ```
 glob    160 rows   across 118 parquet files
-delta    16 rows   the two days that are actually current
+delta    24 rows   the three days that are actually current
 ```
 
 **Ten times wrong, silently, with no error.** The glob is shorter to type and it is the
@@ -596,7 +596,7 @@ only those directories (partition pruning) instead of scanning the table.
 problem immediately. A date is low-cardinality and aligns with how the data is queried
 and backfilled, which is the test for a good partition column.
 
-### Unparseable rows are dropped — deliberately, and only until Step 3
+### Unparseable rows were dropped — deliberately, until the DLQ existed
 
 **Decision.** `parsed.filter("parse_ok")` before the write.
 
@@ -606,8 +606,12 @@ that Step 3's DLQ has something concrete to fix, and so the invariant
 `count(raw) == count(bronze) + count(dlq)` can be shown failing before it is made to
 hold.
 
-**Cost.** If Step 3 were abandoned here, the project would ship a pipeline that loses
-~2% of its input silently. The discomfort is the point.
+**Cost.** Had it been abandoned there, the project would have shipped a pipeline losing
+~2% of its input silently. The discomfort was the point.
+
+**Superseded.** `write_dlq` in `streaming/bronze_job.py` is wired into `run`; nothing is
+dropped now. Kept because the sequencing is the decision — shipping a known-wrong
+behaviour deliberately, with the invariant that exposes it written down first.
 
 ### The restart check counts in one action, not two
 
@@ -796,10 +800,10 @@ is what keeps it in the edit loop.
 **Why.** What the tests feed the parser is byte-for-byte what the producer puts on the
 topic. Hand-typed fixtures drift from reality and stop testing anything.
 
-### A reference implementation was written before the tests were published
+### The tests were validated against a reference implementation before being frozen
 
-**Decision.** Each stub was solved privately against its own test suite before being
-handed over as an exercise.
+**Decision.** Every test suite here was run against a throwaway implementation written
+for the purpose, and only then treated as the specification.
 
 **Why.** It found two bugs in the specification: the PERMISSIVE null-struct behaviour, and
 the `collect()` timezone conversion. Both would have cost hours of debugging a test that
@@ -898,7 +902,7 @@ code that works for an unintended reason is one refactor away from being one of 
 table.
 
 **Why.** It is a pure function of two DataFrames, so it is testable without a Delta table
-at all — the 12 tests in `tests/spark/test_dimension.py` need no filesystem. For eight
+at all — the 13 tests in `tests/spark/test_dimension.py` need no filesystem. For eight
 stations the rewrite is free.
 
 **Rejected.** `DeltaTable.merge`, which is what this would be at a million rows so the
