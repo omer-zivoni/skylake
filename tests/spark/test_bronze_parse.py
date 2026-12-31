@@ -1,9 +1,5 @@
 """Specification for ``parse_observations``.
 
-These tests are the brief. They fail with NotImplementedError until you write the
-function; when they are all green, the transformation is correct and you can move on to
-the streaming wiring.
-
 The fixtures are built with the *real* chaos injector rather than hand-typed JSON, so
 what these tests feed the parser is byte-for-byte what the producer puts on the topic.
 """

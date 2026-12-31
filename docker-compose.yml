@@ -1,8 +1,12 @@
-# The whole stack. `make up` runs this.
+# The whole stack: ten services, of which six run our code from one `skylake-app` image.
 #
-# Three infrastructure containers (kafka, kafka-init, kafka-ui) and one application
-# image reused by every service that runs our code. Later steps add `mongo` and the
-# `spark-job` / `api` services — all from the same `skylake-app` image.
+#   infrastructure   kafka, kafka-init, kafka-ui, mongo
+#   always-on        producer, api
+#   on demand        spark-job, spark-serving, spark-master, spark-worker
+#
+# `make up` deliberately starts only the first two groups. A bare `docker compose up`
+# starts all ten, including both Spark cluster nodes -- see INCIDENTS.md 1 for what a
+# full stack left running overnight costs.
 
 name: skylake
 

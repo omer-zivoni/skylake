@@ -51,7 +51,8 @@ def build_session(app_name: str, *, with_packages: bool = True, **extra: str) ->
         # One JVM, as many worker threads as cores.
         .master(os.environ.get("SPARK_MASTER", "local[*]"))
         # Default is 200 shuffle partitions — absurd on a laptop, and it produces
-        # hundreds of tiny files. Step 10 revisits the small-files problem properly.
+        # hundreds of tiny files. `make maintain` (OPTIMIZE) is the other half of the
+        # small-files answer; see docs/MEDALLION.md.
         .config("spark.sql.shuffle.partitions", "8")
         # Parse and render every timestamp as UTC regardless of the host's timezone.
         # Without this, the same job gives different answers on different machines, and

@@ -7,7 +7,7 @@ PY   := $(VENV)/bin/python
 .PHONY: help venv up down logs ps topics demo produce poll test lint format build clean
 
 help:  ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
 venv:  ## Create the local dev environment (for PyCharm and pytest)
@@ -17,8 +17,12 @@ venv:  ## Create the local dev environment (for PyCharm and pytest)
 deps:  ## Reinstall dependencies into the existing venv (no recreate)
 	uv pip install --python $(PY) -e ".[dev,spark]"
 
-up:  ## Start the stack (kafka, kafka-ui, producer)
-	docker compose up -d --build
+# Named services, deliberately. A bare `docker compose up` starts all ten -- including
+# both Spark cluster nodes, the streaming job and the API -- and INCIDENTS.md 1 is a
+# 413 GB disk filled by exactly that, left running overnight. The heavy services have
+# their own targets: `make stream`, `make serving`, `make api`, `make cluster`.
+up:  ## Start the core stack (kafka, kafka-ui, mongo, producer)
+	docker compose up -d --build kafka kafka-init kafka-ui mongo producer
 	@echo "kafka-ui: http://localhost:8080"
 
 down:  ## Stop the stack, keeping Kafka's data volume

@@ -7,8 +7,7 @@ Separate from [DECISIONS.md](DECISIONS.md) on purpose. That file answers *"why i
 code like this?"*. This one answers *"what did you not see coming?"* — which is the more
 interesting question, and the one that gets asked in interviews.
 
-A pattern runs through most of these: **the failures that cost real time did not raise
-errors.** They produced confident, plausible, wrong answers. A crash tells you where to
+A pattern runs through most of these: **seven of the twelve raised no error at all.** They produced confident, plausible, wrong answers. A crash tells you where to
 look; a wrong number does not tell you it is wrong.
 
 ---
@@ -652,8 +651,16 @@ accumulated real history, this would have been a migration rather than a `rm -rf
 | 11. Spec bugs | yes, once executed | running the spec |
 | 12. Dimension had no past | no — *everything* was green | querying the table it produced |
 
-Nine of twelve produced no error at the moment they were introduced. The one defence that
-worked repeatedly was **comparing the system against something that knows the answer
+**Seven of the twelve raised no error at all** — count the column above. Of the five that
+did, #1 surfaced only once the disk was full and #4 reported a *plausible* wrong answer, so
+three gave a signal anyone would act on immediately.
+
+(That sentence has been wrong twice. It said "eight of eleven", then "nine of twelve", both
+arrived at by incrementing rather than by counting the table four lines above it — in the
+document whose argument is that confident unverified numbers are the expensive failure mode.
+It is now derived from the table, and so is every other copy of it.)
+
+The one defence that worked repeatedly was **comparing the system against something that knows the answer
 independently** — the producer's fault ledger, an arithmetic invariant, a second
 implementation. Tests verify a function against your understanding of it. Only an
 independent oracle catches the cases where your understanding was wrong.

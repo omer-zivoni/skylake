@@ -2,7 +2,6 @@
 
 The whole project ships as *one* Docker image. Each compose service runs that image with
 a different subcommand, which means one Dockerfile, one dependency set and one rebuild.
-Later steps add ``stream``, ``batch`` and ``serve`` here.
 """
 
 from __future__ import annotations

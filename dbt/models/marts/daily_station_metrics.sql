@@ -1,4 +1,4 @@
--- YOUR JOB: the gold table, in SQL.
+-- The gold table, in SQL.
 --
 -- The same aggregation as `skylake.batch.transforms.daily_metrics`, written declaratively
 -- instead of as a DataFrame chain. The point of this step is the comparison, so the two
@@ -22,13 +22,10 @@
 -- clause would shrink reading_count too, and a station reporting pure nonsense would then
 -- report 100% completeness -- numerator and denominator vanishing together.
 --
--- Hints:
---   - `case when is_valid then temp_c end` is null for invalid rows, and SQL aggregates
---     skip nulls. One expression does both jobs, exactly like F.when in the PySpark.
---   - `count(*)` counts every row; `sum(case when is_valid then 1 else 0 end)` counts the
---     usable ones.
---   - `round(x, 1)` for the percentage.
---   - Group by station_id and dt.
+-- `case when is_valid then temp_c end` is what implements that: null for invalid rows,
+-- and SQL aggregates skip nulls, so one expression excludes them from the averages while
+-- `count(*)` alongside it still counts every row. Exactly the F.when trick in the
+-- PySpark version, which is the point -- the two have to agree.
 
 select
     station_id, dt,

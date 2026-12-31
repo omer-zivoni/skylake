@@ -11,9 +11,9 @@ below that can be mechanically checked, are.
 
 | | May read | May not | Retention | Enforced by |
 |---|---|---|---|---|
-| **bronze** | Kafka only | judge, de-duplicate, repair | 90 days | `test_only_bronze_has_no_upstream` |
-| **silver** | bronze | delete a row; read Kafka | 730 days | `test_no_table_skips_a_layer` |
-| **gold** | silver | read bronze; publish unvalidated | forever | `test_no_table_skips_a_layer` |
+| **bronze** | Kafka only | judge, de-duplicate, repair | 90 days | `test_only_bronze_facts_have_no_upstream` |
+| **silver** | bronze | delete a row; read Kafka | 730 days | `test_no_table_skips_a_layer`; flag-never-delete by `test_batch_transforms.py` |
+| **gold** | silver | read bronze; publish unvalidated | forever | `test_no_table_skips_a_layer`; the gate by `test_quality_gate.py` |
 
 ### bronze — the archive
 
@@ -46,9 +46,9 @@ partition is not written at all, and the previous version keeps serving.
 
 ## The rules with teeth
 
-Five properties are asserted in `tests/unit/test_catalog.py`, which needs no Spark, no
+Nine properties are asserted in `tests/unit/test_catalog.py`, which needs no Spark, no
 Docker and no data — they are claims about the shape of the project, and they run in
-milliseconds:
+milliseconds. The five worth explaining:
 
 1. **No table skips a layer.** Gold reading bronze directly is the most common way a
    medallion architecture rots: it works, it is quicker to write, and it quietly
@@ -65,6 +65,9 @@ milliseconds:
 5. **Retention increases down the layers.** Bronze is the largest and the most
    reproducible; gold is the smallest and the only one anyone reports from. Keeping raw
    data longer than the business numbers derived from it would be the wrong way round.
+
+The other four are mechanical: every declared upstream exists, facts are partitioned by
+date, dimensions are not, and `catalog.path()` rejects a table nobody declared.
 
 ## Maintenance
 

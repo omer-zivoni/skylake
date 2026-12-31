@@ -229,7 +229,7 @@ Steps 2–5 grow bronze/silver/gold *organically*. This phase turns that into a 
 governed architecture** — deliberately last, so you refactor against green tests with real tables
 in front of you. That refactor-with-a-safety-net story is itself worth telling.
 
-- **Layer contracts** in `docs/medallion.md`: per layer, who writes it, who may read it,
+- **Layer contracts** in `docs/MEDALLION.md`: per layer, who writes it, who may read it,
   mutability, schema-evolution policy, retention, partitioning, quality bar. Bronze = immutable,
   no guarantee. Silver = conformed and gated. Gold = business-defined, serving-only.
 - **Naming and a tiny catalog**: `bronze.obs_raw`, `silver.obs_clean`, `gold.daily_station_metrics`
@@ -287,8 +287,6 @@ smaller market share. Mentioning it is a good signal; betting a portfolio on it 
 **Done when:** `make dbt-run && make dbt-test` is green, the equivalence test passes, and
 `dbt docs generate` renders the lineage graph.
 
-**Then revisit Step 9** — the write-up should be the last thing you touch, not the ninth.
-
 ---
 
 ## 7. PyCharm setup
@@ -315,7 +313,7 @@ smaller market share. Mentioning it is a good signal; betting a portfolio on it 
   `spark-sql-kafka-0-10_2.12:3.5.x`, `mongo-spark-connector_2.12:10.x`, and a matching
   `delta-spark`. A `_2.13` jar on a `_2.12` Spark dies with an unhelpful `NoSuchMethodError`.
 
-## 9. Deliberately rejected (put this in the README)
+## 9. Deliberately rejected
 
 | Rejected | Why | When I'd add it |
 |---|---|---|
@@ -349,8 +347,12 @@ skylake/
 
 ## 11. Schedule
 
-~15–18 focused days; at a weekend pace, **7–9 weeks**. Steps 0–2 are done.
+Estimated at ~15–18 focused days. All twelve steps (0–11) are done; the plan above is kept
+as written rather than tidied up, because the gap between it and the result is the
+interesting part.
 
-Steps 0–4 alone already make a respectable project — if time runs out, stop there and say so in
-the README rather than leaving half-built steps in the repo. Everything from Step 5 onward is
-depth, not completeness.
+Two things the estimate got wrong. Steps 2–5 took far longer than budgeted, almost entirely
+in the failures now written up in [INCIDENTS.md](INCIDENTS.md) — none of which appear here,
+because none of them were foreseeable from a plan. And Step 9, the write-up, turned out not
+to be a step at all: the README, DECISIONS and INCIDENTS grew alongside the code, so when
+Step 9 arrived four of its five deliverables already existed.

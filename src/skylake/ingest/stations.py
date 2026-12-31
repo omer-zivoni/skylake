@@ -1,8 +1,10 @@
 """The fixed set of weather stations this project observes.
 
-Deliberately a hardcoded tuple rather than a database table: in Step 5 this becomes the
-``station_dim`` dimension, and in Step 10 it grows slowly-changing-dimension history.
-Starting it as plain data keeps those steps about the modelling, not about plumbing.
+Deliberately a hardcoded tuple rather than a database table. In a real system this would
+be a feed from whoever owns station metadata; here it is the reference input to
+``silver.station_dim``, which keeps the slowly-changing-dimension history built from it.
+Keeping the source as plain data made that work about the modelling rather than the
+plumbing.
 """
 
 from __future__ import annotations

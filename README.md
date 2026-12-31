@@ -18,7 +18,7 @@ a test.
 > *See it work* below.
 >
 > **[docs/INCIDENTS.md](docs/INCIDENTS.md)** — what went wrong and how it was found.
-> Nine of twelve failures raised no error at the time; one filled a 413 GB disk.
+> Seven of twelve raised no error at all; one filled a 413 GB disk.
 >
 > **[docs/DATA_MODEL.md](docs/DATA_MODEL.md)** lists every table and collection with
 > its columns and its layer contract.
@@ -51,7 +51,7 @@ neither — it writes the tables, it does not serve them.
 ```bash
 make venv     # local env for PyCharm and pytest
 make test     # 81 unit tests, ~3s, no Docker needed
-make up       # Kafka, Mongo, kafka-ui, the producer
+make up       # Kafka, Mongo, kafka-ui, the producer (not the Spark services)
 ```
 
 `make help` lists every target. **`make down` when you finish** — a dev stack left running
@@ -285,8 +285,8 @@ Worth saying, because "what I'd change" is only honest if something survives:
 ### The honest summary
 
 The thing I'd actually do first is none of the above: **measure**. Every entry in the
-first table is a prediction, and this project's own history is eleven incidents of which
-eight produced confident, plausible, wrong answers that no test caught. The defence that
+first table is a prediction, and this project's own history is twelve incidents, seven of which
+raised no error at all and produced confident, plausible, wrong answers instead. The defence that
 worked every time was comparing against an independent oracle, not reasoning carefully.
 I'd rather instrument the pipeline and find out which of these five actually binds than
 rewrite all five on the strength of an argument.

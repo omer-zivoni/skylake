@@ -842,7 +842,7 @@ true for a retired station.
 **Why.** It is true for a reason nobody intends: a retired station's whole incoming side
 is null, and `~eqNullSafe(null, value)` is true. So `when(changed, ...)` closes retired
 rows correctly *by accident*. That is precisely the category this project keeps getting
-burned by — [INCIDENTS.md](INCIDENTS.md) records eight failures that raised no error, and
+burned by — [INCIDENTS.md](INCIDENTS.md) records seven failures that raised no error at all, and
 code that works for an unintended reason is one refactor away from being one of them.
 
 **Rejected.** Relying on the null semantics, which is shorter and passes every test.

@@ -1,10 +1,10 @@
-"""An interactive playground for building ``parse_observations``.
+"""An interactive REPL for inspecting the pipeline's transformations on real shapes.
 
     make explore
 
 Drops you into a Python REPL with a SparkSession and a sample Kafka DataFrame already
 built, so you can try one expression at a time instead of running the whole test suite
-for every idea. The JVM starts once and stays up.
+to see what a function does to a DataFrame. The JVM starts once and stays up.
 
 Pre-loaded names:
 
@@ -13,10 +13,10 @@ Pre-loaded names:
     bad                the same, but the payload is truncated mid-document
     missing            valid JSON with temp_c removed
     every              one record of every kind, including a duplicate pair
-    kafka_df(fault)    build your own: kafka_df("late_event"), kafka_df(None), ...
-    parse              your parse_observations, as it is on disk right now
-    classify           your classify_rejects
-    to_dlq             your to_dlq_records
+    kafka_df(fault)    build one: kafka_df("late_event"), kafka_df(None), ...
+    parse              parse_observations, re-imported from disk by reload()
+    classify           classify_rejects
+    to_dlq             to_dlq_records
     latest  metrics    serving layer: latest_per_station, five_minute_metrics
     dedup  flag  daily batch layer: deduplicate, flag_quality, daily_metrics
     bronze_day()       a Kafka-free sample day shaped like bronze, for the batch work
